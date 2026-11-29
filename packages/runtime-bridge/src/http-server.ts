@@ -56,6 +56,7 @@ export async function startGuiHttpServer(options: {
           instructions: bridge.getInstructionHierarchy(),
           security: bridge.getSecurityOverview(),
           tools: bridge.getActiveTools(),
+          usage: bridge.getUsageOverview(),
         };
         const html = options.renderHtml(bootstrap);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -97,6 +98,7 @@ export async function startGuiHttpServer(options: {
           instructions: bridge.getInstructionHierarchy(),
           security: bridge.getSecurityOverview(),
           tools: bridge.getActiveTools(),
+          usage: bridge.getUsageOverview(),
         });
         return;
       }
@@ -237,6 +239,17 @@ export async function dispatchBridgeRpc(
       return bridge.runAntiREAHarden(
         typeof params.workspaceRoot === "string" ? params.workspaceRoot : undefined,
         params.options as never,
+      );
+    case "setSkillEnabled":
+      return bridge.setSkillEnabled(String(params.name ?? ""), Boolean(params.enabled ?? true));
+    case "setSelectedModel":
+      return bridge.setSelectedModel(
+        String(params.provider ?? "nebius"),
+        String(params.model ?? ""),
+      );
+    case "getUsageOverview":
+      return bridge.getUsageOverview(
+        typeof params.workspaceRoot === "string" ? params.workspaceRoot : undefined,
       );
     default:
       throw new Error(`Unknown AgentRuntimeBridge RPC method: "${method}"`);

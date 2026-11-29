@@ -34,7 +34,7 @@ import { buildChatMessage, buildSystemPrompt, buildTaskMessage } from "./prompt"
 import { scanFiles } from "./sast";
 import { formatPostEditDiagnostics, verifyEditedFile } from "./verifier";
 
-const MAX_ITERATIONS = 150;
+const MAX_ITERATIONS = 500;
 const MAX_REPLAN_ATTEMPTS = 3;
 const MAX_VERIFY_CYCLES = 2;
 const MAX_REVIEW_CYCLES = 1;
@@ -398,6 +398,7 @@ export function createAgent(options: RunTaskOptions): AgentSession {
         if (++iterations > maxIterations) throw new Error("iteration budget exhausted");
         if (
           options.maxTokens !== undefined &&
+          options.maxTokens > 0 &&
           tokens.prompt + tokens.completion > options.maxTokens
         ) {
           throw new Error(

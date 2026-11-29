@@ -1,6 +1,14 @@
 // Builds the publishable npm package: one bundled CLI file + manifest.
 // Run: bun run dist
-import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "../apps/cli/src/version";
 
@@ -62,21 +70,35 @@ writeFileSync(
       name: "terminus-agent",
       version: VERSION,
       description:
-        "Autonomous coding agent: researches, plans, implements through a permission gate, verifies with your own tests, and reports evidence. Powered by NVIDIA Nemotron on Nebius Token Factory.",
+        "Security-first autonomous coding agent & developer workspace: Staff UI/UX design, Principal Architecture, Red Team DAST, Blue Team Skeptic remediation, 26-rule OWASP SAST, SHA-256 Evidence Ledger, MCP connectors, and 8-provider BYOK routing.",
       license: "MIT",
       author: "Sairaj M. Nadaf",
       repository: { type: "git", url: "git+https://github.com/SairajMN/TERMINUS.git" },
-      keywords: ["ai", "agent", "coding-agent", "nemotron", "nebius", "cli"],
+      keywords: [
+        "ai",
+        "agent",
+        "coding-agent",
+        "red-team",
+        "blue-team",
+        "security",
+        "mcp",
+        "nemotron",
+        "nebius",
+        "cli",
+      ],
       type: "module",
       bin: { terminus: "terminus.js" },
       engines: { node: ">=22.5" },
       os: ["darwin", "linux"],
-      files: ["terminus.js", "worker-entry.js", "README.md", "LICENSE"],
+      files: ["terminus.js", "worker-entry.js", "skills", "README.md", "LICENSE"],
     },
     null,
     2,
   )}\n`,
 );
+if (existsSync(join(root, "skills"))) {
+  cpSync(join(root, "skills"), join(dist, "skills"), { recursive: true });
+}
 copyFileSync(join(root, "README.md"), join(dist, "README.md"));
 copyFileSync(join(root, "LICENSE"), join(dist, "LICENSE"));
 console.log(`dist built: terminus-agent@${VERSION}`);

@@ -6,12 +6,32 @@ export interface ModelPricing {
 }
 
 const MODEL_PRICING_TABLE: Record<string, ModelPricing> = {
-  "nvidia/nemotron-3-super-120b-a12b": { inputPerMillion: 0.3, outputPerMillion: 0.9 },
+  "qwen3-235b": { inputPerMillion: 0.2, outputPerMillion: 0.6 },
+  "qwen3-30b": { inputPerMillion: 0.1, outputPerMillion: 0.3 },
+  "qwen3.8": { inputPerMillion: 0.1, outputPerMillion: 0.3 },
+  "qwen2.5-coder": { inputPerMillion: 0.14, outputPerMillion: 0.42 },
+  "nemotron-3-super-120b": { inputPerMillion: 0.3, outputPerMillion: 0.9 },
+  "nemotron-3-ultra-550b": { inputPerMillion: 0.6, outputPerMillion: 1.8 },
+  "nemotron-3_5-lightning": { inputPerMillion: 0.15, outputPerMillion: 0.45 },
+  "nemotron-3-nano": { inputPerMillion: 0.08, outputPerMillion: 0.24 },
+  "deepseek-r1": { inputPerMillion: 0.55, outputPerMillion: 2.19 },
+  "deepseek-v3": { inputPerMillion: 0.27, outputPerMillion: 1.1 },
+  "deepseek-chat": { inputPerMillion: 0.27, outputPerMillion: 1.1 },
+  "deepseek-reasoner": { inputPerMillion: 0.55, outputPerMillion: 2.19 },
+  "llama-3.3-70b": { inputPerMillion: 0.59, outputPerMillion: 0.79 },
+  "glm-5.1": { inputPerMillion: 0.3, outputPerMillion: 0.9 },
+  "minimax-m3": { inputPerMillion: 0.2, outputPerMillion: 0.8 },
+  "gpt-oss-120b": { inputPerMillion: 0.25, outputPerMillion: 0.75 },
+  "hermes-4-405b": { inputPerMillion: 0.5, outputPerMillion: 1.5 },
+  "gemma-3-27b": { inputPerMillion: 0.1, outputPerMillion: 0.3 },
   "claude-sonnet-4-5": { inputPerMillion: 3.0, outputPerMillion: 15.0 },
+  "claude-sonnet-4-6": { inputPerMillion: 3.0, outputPerMillion: 15.0 },
   "claude-opus-4-5": { inputPerMillion: 15.0, outputPerMillion: 75.0 },
+  "claude-opus-4-6": { inputPerMillion: 15.0, outputPerMillion: 75.0 },
   "claude-haiku-3-5": { inputPerMillion: 0.8, outputPerMillion: 4.0 },
   "gpt-4o": { inputPerMillion: 2.5, outputPerMillion: 10.0 },
   "gpt-4o-mini": { inputPerMillion: 0.15, outputPerMillion: 0.6 },
+  "gpt-5.4": { inputPerMillion: 2.5, outputPerMillion: 10.0 },
   "gemini-2.5-pro": { inputPerMillion: 1.25, outputPerMillion: 10.0 },
   "gemini-2.5-flash": { inputPerMillion: 0.15, outputPerMillion: 0.6 },
 };
@@ -82,10 +102,14 @@ export class BudgetTracker {
     let exceeded = false;
     let exceededReason: string | undefined;
 
-    if (this.maxTokens !== undefined && totalTokens > this.maxTokens) {
+    if (this.maxTokens !== undefined && this.maxTokens > 0 && totalTokens > this.maxTokens) {
       exceeded = true;
       exceededReason = `Token budget exceeded (${totalTokens.toLocaleString()} > ${this.maxTokens.toLocaleString()} tokens)`;
-    } else if (this.maxCostUsd !== undefined && estimatedCostUsd > this.maxCostUsd) {
+    } else if (
+      this.maxCostUsd !== undefined &&
+      this.maxCostUsd > 0 &&
+      estimatedCostUsd > this.maxCostUsd
+    ) {
       exceeded = true;
       exceededReason = `Cost budget exceeded ($${estimatedCostUsd.toFixed(4)} > $${this.maxCostUsd.toFixed(4)})`;
     }

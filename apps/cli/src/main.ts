@@ -4,15 +4,25 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  BlueTeamEngine,
   createAgent,
+  DEFAULT_SPECIALIST_CATALOG,
+  EvidenceLedger,
   HarnessRouter,
   isTaskLike,
   MasterOrchestrator,
+  RedTeamEngine,
   scanFiles,
   verifyEditedFile,
 } from "@terminus/agent-runtime";
 import { analyzeProject } from "@terminus/context-engine";
-import { BudgetTracker, type ProviderName, selectGateway } from "@terminus/model-gateway";
+import {
+  BudgetTracker,
+  type ModelGateway,
+  type ProviderName,
+  selectGateway,
+} from "@terminus/model-gateway";
+import { PermissionEngine } from "@terminus/permission-engine";
 import { startGuiHttpServer, TerminusRuntimeBridge } from "@terminus/runtime-bridge";
 import { SessionStore } from "@terminus/session-store";
 import type {
@@ -25,7 +35,9 @@ import type {
 import { renderWorkspaceHtml } from "@terminus/workspace-ui";
 import { loadConfig } from "./config";
 import {
+  agentsCatalogCard,
   approvalCard,
+  blueTeamCard,
   chatHint,
   elapsed,
   emptyDash,
@@ -34,6 +46,7 @@ import {
   planCard,
   recordState,
   recordTool,
+  redTeamTableCard,
   reportCard,
   resultLine,
   SHORT,
@@ -42,6 +55,7 @@ import {
   stone,
   timeline,
   toolLine,
+  tuiWelcomeCard,
   usageLine,
 } from "./dashboard";
 import { scanShortcuts } from "./debt";
@@ -78,6 +92,12 @@ interface CliArgs {
   mcp: boolean;
   testMcp?: string;
   extensions: boolean;
+  redteam: boolean;
+  blueteam: boolean;
+  dastUrl?: string;
+  agents: boolean;
+  agent?: string;
+  setKey?: { provider: ProviderName; key: string };
   timeoutSeconds?: number;
   maxIterations?: number;
   maxTokens?: number;
@@ -87,7 +107,16 @@ interface CliArgs {
 }
 
 const MODES: Mode[] = ["ask", "plan", "audit", "act", "auto"];
-const PROVIDERS: ProviderName[] = ["nebius", "anthropic", "openai", "gemini", "ollama"];
+const PROVIDERS: ProviderName[] = [
+  "nebius",
+  "anthropic",
+  "openai",
+  "gemini",
+  "openrouter",
+  "deepseek",
+  "groq",
+  "ollama",
+];
 
 const runDoctor = (workspaceRoot: string, store: SessionStore): void => {
   const checks: { name: string; ok: boolean; detail: string }[] = [];
@@ -109,13 +138,19 @@ const runDoctor = (workspaceRoot: string, store: SessionStore): void => {
     process.env.NEBIUS_API_KEY ||
       process.env.ANTHROPIC_API_KEY ||
       process.env.OPENAI_API_KEY ||
-      process.env.GEMINI_API_KEY,
+      process.env.GEMINI_API_KEY ||
+      process.env.OPENROUTER_API_KEY ||
+      process.env.DEEPSEEK_API_KEY ||
+      process.env.GROQ_API_KEY,
   );
   const configuredKeys = [
     process.env.NEBIUS_API_KEY ? "NEBIUS_API_KEY" : null,
     process.env.ANTHROPIC_API_KEY ? "ANTHROPIC_API_KEY" : null,
     process.env.OPENAI_API_KEY ? "OPENAI_API_KEY" : null,
     process.env.GEMINI_API_KEY ? "GEMINI_API_KEY" : null,
+    process.env.OPENROUTER_API_KEY ? "OPENROUTER_API_KEY" : null,
+    process.env.DEEPSEEK_API_KEY ? "DEEPSEEK_API_KEY" : null,
+    process.env.GROQ_API_KEY ? "GROQ_API_KEY" : null,
     process.env.TAVILY_API_KEY ? "TAVILY_API_KEY" : null,
   ].filter(Boolean);
   checks.push({
@@ -165,6 +200,9 @@ const parseArgs = (argv: string[]): CliArgs => {
     skills: false,
     mcp: false,
     extensions: false,
+    redteam: false,
+    blueteam: false,
+    agents: false,
     version: false,
     update: false,
   };
@@ -192,6 +230,43 @@ const parseArgs = (argv: string[]): CliArgs => {
       case "--harnesses":
         args.harnesses = true;
         break;
+      case "--agents":
+        args.agents = true;
+        break;
+      case "--agent": {
+        const a = argv[++i];
+        if (!a || a.startsWith("--")) {
+          console.error("--agent expects a harness or specialist name");
+          process.exit(2);
+        }
+        args.agent = a;
+        break;
+      }
+      case "--redteam":
+        args.redteam = true;
+        break;
+      case "--blueteam":
+        args.blueteam = true;
+        break;
+      case "--dast": {
+        const u = argv[++i];
+        if (!u || u.startsWith("--")) {
+          console.error("--dast expects a loopback URL (e.g. http://127.0.0.1:3000)");
+          process.exit(2);
+        }
+        args.dastUrl = u;
+        break;
+      }
+      case "--set-key": {
+        const p = argv[++i] as ProviderName;
+        const k = argv[++i];
+        if (!p || !PROVIDERS.includes(p) || !k) {
+          console.error(`--set-key expects <provider> <api_key> (${PROVIDERS.join(" | ")})`);
+          process.exit(2);
+        }
+        args.setKey = { provider: p, key: k };
+        break;
+      }
       case "--skills":
         args.skills = true;
         break;
@@ -400,6 +475,10 @@ const main = async (): Promise<number> => {
       !args.showDebt &&
       !args.doctor &&
       !args.harnesses &&
+      !args.agents &&
+      !args.redteam &&
+      !args.blueteam &&
+      !args.setKey &&
       !args.skills &&
       !args.approveSkill &&
       !args.mcp &&
@@ -415,6 +494,10 @@ const main = async (): Promise<number> => {
       !args.showDebt &&
       !args.doctor &&
       !args.harnesses &&
+      !args.agents &&
+      !args.redteam &&
+      !args.blueteam &&
+      !args.setKey &&
       !args.skills &&
       !args.approveSkill &&
       !args.mcp &&
@@ -496,6 +579,41 @@ const main = async (): Promise<number> => {
     }
     store.close();
     return 0;
+  }
+
+  if (args.agents) {
+    process.stdout.write(agentsCatalogCard(DEFAULT_SPECIALIST_CATALOG));
+    store.close();
+    return 0;
+  }
+
+  if (args.setKey) {
+    const bridge = new TerminusRuntimeBridge({ workspaceRoot, store });
+    await bridge.setProviderApiKey(args.setKey.provider, args.setKey.key);
+    process.stdout.write(
+      `  ✓ Saved API key for ${args.setKey.provider} to ~/.terminus/credentials (0600).\n`,
+    );
+    await bridge.shutdown();
+    store.close();
+    return 0;
+  }
+
+  if (args.redteam || args.blueteam) {
+    const redTeam = new RedTeamEngine(workspaceRoot);
+    const blueTeam = new BlueTeamEngine(workspaceRoot);
+    const permEngine = new PermissionEngine({ workspaceRoot, mode: "act" });
+    const ledger = new EvidenceLedger();
+    const report = await redTeam.runCampaign(permEngine, ledger, {
+      includeWorkspaceSast: true,
+      dast: args.dastUrl ? { baseUrl: args.dastUrl } : undefined,
+    });
+    process.stdout.write(redTeamTableCard(report));
+    if (args.blueteam) {
+      const btReport = blueTeam.remediate(report.findings, ledger);
+      process.stdout.write(blueTeamCard(btReport));
+    }
+    store.close();
+    return report.exploitedCount === 0 ? 0 : 1;
   }
 
   if (args.skills || args.approveSkill) {
@@ -696,28 +814,39 @@ const main = async (): Promise<number> => {
       process.env.NEBIUS_API_KEY ||
         process.env.ANTHROPIC_API_KEY ||
         process.env.OPENAI_API_KEY ||
-        process.env.GEMINI_API_KEY,
+        process.env.GEMINI_API_KEY ||
+        process.env.OPENROUTER_API_KEY ||
+        process.env.DEEPSEEK_API_KEY ||
+        process.env.GROQ_API_KEY,
     );
-  if (!hasAnyKey) {
+  if (!hasAnyKey && !repl) {
     process.stdout.write(firstRun());
     console.error(
-      "No provider API key is set. Export NEBIUS_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY (or use --provider ollama).",
+      "No provider API key is set. Export NEBIUS_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, or GROQ_API_KEY (or use --provider ollama / --set-key).",
     );
     store.close();
     return 2;
   }
 
-  const { gateway, label } = selectGateway({
-    provider: selectedProvider,
-    model: args.model ?? config.model,
+  let currentProvider: ProviderName = selectedProvider ?? "nebius";
+  let currentModel: string | undefined = args.model ?? config.model;
+  let currentMode: Mode = mode;
+  let activeAgentName: string | undefined = args.agent;
+  let activeGatewaySelection = selectGateway({
+    provider: currentProvider,
+    model: currentModel,
   });
+  let label = activeGatewaySelection.label;
+  const dynamicReplGateway: ModelGateway = {
+    complete: (req, sig) => activeGatewaySelection.gateway.complete(req, sig),
+  };
   const budget = new BudgetTracker({
     maxTokens,
     maxCostUsd,
-    model: args.model ?? config.model ?? label,
+    model: currentModel ?? label,
   });
 
-  if (!jsonMode) process.stdout.write(`${header(workspaceRoot, mode, label)}\n\n`);
+  if (!jsonMode && !repl) process.stdout.write(`${header(workspaceRoot, currentMode, label)}\n\n`);
 
   const readline = createInterface({ input: process.stdin, output: process.stderr });
   let dash = emptyDash();
@@ -815,10 +944,10 @@ const main = async (): Promise<number> => {
 
   const agent = createAgent({
     workspaceRoot,
-    gateway,
+    gateway: dynamicReplGateway,
     approver,
     emit: jsonMode ? () => {} : onEvent,
-    mode,
+    mode: currentMode,
     store,
     verifyCommands: verify,
     maxIterations: args.maxIterations,
@@ -842,8 +971,9 @@ const main = async (): Promise<number> => {
     dash = emptyDash();
     const controller = new AbortController();
     active = controller;
+    const effectiveTask = activeAgentName ? `[Specialist: ${activeAgentName}] ${task}` : task;
     try {
-      return await agent.run(task, { signal: controller.signal });
+      return await agent.run(effectiveTask, { signal: controller.signal });
     } finally {
       status.stop();
       if (pendingText) {
@@ -873,12 +1003,15 @@ const main = async (): Promise<number> => {
     if (!repl) {
       if (args.orchestrate) {
         const orchestrator = new MasterOrchestrator();
-        const res = await orchestrator.orchestrate(args.task, {
-          workspaceRoot,
-          gateway,
-          approver,
-          runAdversarialPass: true,
-        });
+        const res = await orchestrator.orchestrate(
+          activeAgentName ? `[Specialist: ${activeAgentName}] ${args.task}` : args.task,
+          {
+            workspaceRoot,
+            gateway: dynamicReplGateway,
+            approver,
+            runAdversarialPass: true,
+          },
+        );
         process.stdout.write(`\n${res.verdictReport.summary}\n`);
         return res.verdictReport.overallVerdict === "VERIFIED" ? 0 : 1;
       }
@@ -887,10 +1020,21 @@ const main = async (): Promise<number> => {
       return exitCodeFor(report);
     }
 
+    const intel = analyzeProject(workspaceRoot);
+    process.stdout.write(
+      tuiWelcomeCard({
+        workspaceRoot,
+        providerLabel: label,
+        mode: currentMode,
+        activeAgent: activeAgentName,
+        intel,
+        hasKey: hasAnyKey,
+      }),
+    );
     const hint = wrap(chatHint, fitWidth() - 2)
       .map((row) => `  ${row}`)
       .join("\n");
-    process.stdout.write(`\n${hint}\n`);
+    process.stdout.write(`${hint}\n`);
     let awaiting = false;
     const onResize = (): void => {
       if (!awaiting) return;
@@ -902,7 +1046,10 @@ const main = async (): Promise<number> => {
       let line = "";
       try {
         awaiting = true;
-        line = (await readline.question("\nterminus › ")).trim();
+        const promptBadge = activeAgentName
+          ? `terminus[${activeAgentName}]`
+          : `terminus[${currentMode}]`;
+        line = (await readline.question(`\n${promptBadge} › `)).trim();
       } catch {
         break;
       } finally {
@@ -919,11 +1066,16 @@ const main = async (): Promise<number> => {
       if (line === "/help") {
         process.stdout.write(
           `${[
+            "  /agent        interactive selector for specialist agents (UI/UX, Architect, Red/Blue Team, DevOps)",
+            "  /model        interactive provider & model selector (BYOK across 8 providers)",
+            "  /key <p> <k>  save API key for provider (nebius|anthropic|openai|gemini|openrouter|deepseek|groq)",
+            "  /mode <m>     switch execution mode (ask|plan|audit|act|auto)",
+            "  /redteam [u]  run live Red Team offensive campaign (+ optional loopback DAST URL)",
+            "  /blueteam     run Red Team + False-Positive Skeptic + Blue Team remediation",
             "  /status       workspace intelligence, git branch, model & token usage",
             "  /skills       list discovered skills in workspace & global library",
-            "  /mcp          list registered MCP servers & tool catalog",
+            "  /mcp          list registered MCP servers & test tool discovery",
             "  /extensions   list installed isolated plugin extensions",
-            "  /models       list supported model providers & API credentials",
             "  /harnesses    list registered OO-Harness profiles & permission boundaries",
             "  /route <task> preview task+trajectory harness routing decision",
             "  /orchestrate  run verified multi-agent harness orchestrator (/orchestrate <task>)",
@@ -941,6 +1093,125 @@ const main = async (): Promise<number> => {
             "  /quit         exit",
           ].join("\n")}\n`,
         );
+        continue;
+      }
+      if (line === "/agent" || line === "/agents") {
+        if (process.stdin.isTTY) {
+          const picked = await interactiveSelect(
+            "TERMINUS Specialist Agents — Select active persona",
+            [
+              {
+                label: "Auto-Router (MasterOrchestrator)",
+                value: "",
+                badge: "default",
+                hint: "Automatically routes tasks across specialists",
+              },
+              ...DEFAULT_SPECIALIST_CATALOG.map((a) => ({
+                label: a.name,
+                value: a.harnessName,
+                badge: a.category,
+                hint: clip(a.summary, 44),
+              })),
+            ],
+          );
+          if (picked !== null) {
+            activeAgentName = picked || undefined;
+            process.stdout.write(
+              `  ✓ Active specialist: ${activeAgentName ?? "Auto-Router (MasterOrchestrator)"}\n`,
+            );
+          }
+        } else {
+          process.stdout.write(agentsCatalogCard(DEFAULT_SPECIALIST_CATALOG));
+        }
+        continue;
+      }
+      if (line === "/model" || line === "/models") {
+        const bridge = new TerminusRuntimeBridge({ workspaceRoot, store });
+        const providers = bridge.listProviders();
+        if (process.stdin.isTTY) {
+          const modelItems = providers.flatMap((p) =>
+            (p.availableModels ?? []).map((m) => ({
+              label: `${p.provider}:${m.name}`,
+              value: { provider: p.provider, model: m.id },
+              badge: `${p.hasApiKeyConfigured ? "key" : "no-key"} · ${m.tag ?? "general"}`,
+              hint: clip(m.description ?? m.id, 42),
+            })),
+          );
+          const picked = await interactiveSelect(
+            "TERMINUS BYOK Model Gateway — Select Provider & Model",
+            modelItems,
+          );
+          if (picked) {
+            currentProvider = picked.provider;
+            currentModel = picked.model;
+            activeGatewaySelection = selectGateway({
+              provider: currentProvider,
+              model: currentModel,
+            });
+            label = activeGatewaySelection.label;
+            process.stdout.write(`  ✓ Switched active model to ${label}\n`);
+          }
+        } else {
+          process.stdout.write("  TERMINUS Model Providers & Gateway\n");
+          for (const prov of providers) {
+            const keyStatus = prov.hasApiKeyConfigured ? "[key: configured]" : "[key: missing]   ";
+            process.stdout.write(
+              `    ${keyStatus}  ${prov.displayName.padEnd(24)} default:${prov.defaultModel}\n`,
+            );
+          }
+        }
+        await bridge.shutdown();
+        continue;
+      }
+      if (line.startsWith("/key ")) {
+        const parts = line.slice("/key ".length).trim().split(/\s+/);
+        const prov = parts[0] as ProviderName;
+        const apiKey = parts[1];
+        if (!prov || !PROVIDERS.includes(prov) || !apiKey) {
+          process.stdout.write(`  usage: /key <${PROVIDERS.join("|")}> <api_key>\n`);
+          continue;
+        }
+        const bridge = new TerminusRuntimeBridge({ workspaceRoot, store });
+        await bridge.setProviderApiKey(prov, apiKey);
+        await bridge.shutdown();
+        currentProvider = prov;
+        activeGatewaySelection = selectGateway({ provider: currentProvider, model: currentModel });
+        label = activeGatewaySelection.label;
+        process.stdout.write(`  ✓ Saved ${prov} API key securely and activated ${label}\n`);
+        continue;
+      }
+      if (line.startsWith("/mode ")) {
+        const m = line.slice("/mode ".length).trim() as Mode;
+        if (!MODES.includes(m)) {
+          process.stdout.write(`  usage: /mode <${MODES.join("|")}>\n`);
+          continue;
+        }
+        currentMode = m;
+        process.stdout.write(`  ✓ Execution mode switched to ${currentMode}\n`);
+        continue;
+      }
+      if (line === "/redteam" || line.startsWith("/redteam ")) {
+        const dastUrl = line.slice("/redteam".length).trim() || undefined;
+        const redTeam = new RedTeamEngine(workspaceRoot);
+        const permEngine = new PermissionEngine({ workspaceRoot, mode: "act" });
+        const ledger = new EvidenceLedger();
+        const report = await redTeam.runCampaign(permEngine, ledger, {
+          includeWorkspaceSast: true,
+          dast: dastUrl ? { baseUrl: dastUrl } : undefined,
+        });
+        process.stdout.write(redTeamTableCard(report));
+        continue;
+      }
+      if (line === "/blueteam") {
+        const redTeam = new RedTeamEngine(workspaceRoot);
+        const blueTeam = new BlueTeamEngine(workspaceRoot);
+        const permEngine = new PermissionEngine({ workspaceRoot, mode: "act" });
+        const ledger = new EvidenceLedger();
+        const report = await redTeam.runCampaign(permEngine, ledger, {
+          includeWorkspaceSast: true,
+        });
+        process.stdout.write(redTeamTableCard(report));
+        process.stdout.write(blueTeamCard(blueTeam.remediate(report.findings, ledger)));
         continue;
       }
       if (line === "/skills") {
@@ -988,19 +1259,6 @@ const main = async (): Promise<number> => {
         await bridge.shutdown();
         continue;
       }
-      if (line === "/models") {
-        const bridge = new TerminusRuntimeBridge({ workspaceRoot, store });
-        const providers = bridge.listProviders();
-        process.stdout.write("  TERMINUS Model Providers & Gateway\n");
-        for (const prov of providers) {
-          const keyStatus = prov.hasApiKeyConfigured ? "[key: configured]" : "[key: missing]   ";
-          process.stdout.write(
-            `    ${keyStatus}  ${prov.displayName.padEnd(24)} default:${prov.defaultModel}\n`,
-          );
-        }
-        await bridge.shutdown();
-        continue;
-      }
       if (line === "/harnesses") {
         const router = new HarnessRouter();
         for (const h of router.listHarnesses()) {
@@ -1023,13 +1281,19 @@ const main = async (): Promise<number> => {
         const subTask = line.slice("/orchestrate ".length).trim();
         if (subTask) {
           const orchestrator = new MasterOrchestrator();
-          const res = await orchestrator.orchestrate(subTask, {
-            workspaceRoot,
-            gateway,
-            approver,
-            runAdversarialPass: true,
-          });
+          const res = await orchestrator.orchestrate(
+            activeAgentName ? `[Specialist: ${activeAgentName}] ${subTask}` : subTask,
+            {
+              workspaceRoot,
+              gateway: dynamicReplGateway,
+              approver,
+              runAdversarialPass: true,
+              runRedTeamPass: true,
+            },
+          );
           process.stdout.write(`\n${res.verdictReport.summary}\n`);
+          if (res.redTeamReport) process.stdout.write(redTeamTableCard(res.redTeamReport));
+          if (res.blueTeamReport) process.stdout.write(blueTeamCard(res.blueTeamReport));
         }
         continue;
       }
@@ -1040,7 +1304,8 @@ const main = async (): Promise<number> => {
           `${[
             `  workspace   ${workspaceRoot}`,
             `  branch      ${intel.gitBranch ?? "none"}`,
-            `  mode/model  ${mode} · ${label}`,
+            `  mode/model  ${currentMode} · ${label}`,
+            `  agent       ${activeAgentName ?? "Auto-Router"}`,
             `  stack       ${[...intel.languages, ...intel.frameworks].join(", ") || "unknown"}`,
             `  tooling     pm:${intel.packageManager ?? "n/a"} · test:${intel.testFramework ?? "n/a"} · build:${intel.buildSystem ?? "n/a"}`,
             `  usage       ${snap.totalTokens.toLocaleString()} tokens ($${snap.estimatedCostUsd.toFixed(4)} est. across ${snap.calls} call(s))`,

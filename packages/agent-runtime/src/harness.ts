@@ -222,13 +222,97 @@ export const FrontendHarness = inheritHarness(BaseCodingHarness, {
   additionalInstructions: [
     "Ensure Next.js App Router components using React hooks, event handlers, or motion include top-level 'use client';.",
     "Verify default vs. named component exports match all import sites.",
-    "Ensure responsive layouts and accessible semantics.",
+    "Reject generic LLM aesthetics (purple gradients, emoji card grids, lorem ipsum); enforce Linear/Vercel precision, tabular-nums, and >=44px touch targets.",
+    "Ensure responsive layouts and accessible ARIA semantics.",
   ],
   mandatoryVerification: {
     requireDiffEvidence: true,
     requireStaticVerifyClean: true,
     requireSastClean: true,
   },
+});
+
+export const StaffUIUXDesignerHarness = inheritHarness(FrontendHarness, {
+  name: "StaffUIUXDesignerHarness",
+  role: "ui_ux_designer",
+  description:
+    "Staff Product & UI/UX Design Engineer enforcing Linear/Vercel/Stripe design systems, micro-interactions, and accessibility.",
+  additionalInstructions: [
+    "Never generate generic AI card clutter, purple/neon slop gradients, or placeholder lorem ipsum.",
+    "Enforce disciplined contrast tokens, tight heading tracking (-0.02em), tabular-nums for numerical columns, hairline 1px borders, and intentional empty/loading/error states.",
+    "Implement complete interactive controls: live search, multi-criteria sort, category filtering, keyboard navigation, and mobile drawer responsiveness.",
+  ],
+  workflowSteps: [
+    "1. Audit design tokens, layout hierarchy, and component boundaries.",
+    "2. Build accessible, responsive components with synchronized state and micro-interactions.",
+    "3. Run instant static verification ('use client', exports, imports) and SAST checks.",
+  ],
+});
+
+export const PrincipalArchitectHarness = inheritHarness(BaseCodingHarness, {
+  name: "PrincipalArchitectHarness",
+  role: "architect",
+  description:
+    "Principal Systems Architect designing schema-first contracts, modular boundaries, and blast-radius-safe plans.",
+  additionalInstructions: [
+    "Define strict Zod/TypeScript schemas and explicit module boundaries before implementation.",
+    "Analyze failure modes, concurrency invariants, backwards compatibility, and operational observability.",
+    "Eliminate speculative over-engineering while keeping extensibility clean.",
+  ],
+});
+
+export const RedTeamPentesterHarness = inheritHarness(BaseCodingHarness, {
+  name: "RedTeamPentesterHarness",
+  role: "red_team",
+  description:
+    "Offensive Red Team Pentester probing OWASP Top 10:2025, API Security, and Agentic AI ASI01-ASI10 boundaries with loopback DAST.",
+  allowedTools: [...READ_TOOLS, "run_command", "web_research"],
+  permissions: {
+    filesystem: "read_only",
+    terminal: "restricted",
+    network: true,
+  },
+  additionalInstructions: [
+    "Act as an experienced offensive pentester mapping injection, broken access control (IDOR/BOLA), SSRF, SSTI, XSS, JWT forgery, and MCP tool-poisoning attack surfaces.",
+    "Only execute active HTTP probes against authorized loopback targets (127.0.0.1 / localhost); never target external systems.",
+    "Produce deterministic reproduction PoCs (curl / script with PAYLOAD=) and link every confirmed exploit to an EvidenceLedger record.",
+  ],
+  contextStrategy: "broad_audit",
+  mandatoryVerification: {
+    requireDiffEvidence: false,
+    requireSastClean: false,
+    requireStaticVerifyClean: false,
+  },
+});
+
+export const BlueTeamDefenderHarness = inheritHarness(BaseCodingHarness, {
+  name: "BlueTeamDefenderHarness",
+  role: "blue_team",
+  description:
+    "Principal AppSec & Blue Team Remediation Engineer validating findings via False-Positive Skeptic and shipping hardened patches + regression tests.",
+  additionalInstructions: [
+    "Apply False-Positive Skeptic verification before writing any remediation code.",
+    "Fix root causes cleanly: parameterized SQL, contextual HTML escaping, timingSafeEqual, strict Zod allowlists, hardened JWT alg+exp verification, and CSP/nosniff/X-Frame-Options headers.",
+    "Author an executable regression test proving the exploited vector is permanently neutralized and never weaken existing permission gates.",
+  ],
+  mandatoryVerification: {
+    requireDiffEvidence: true,
+    requireTestExecution: true,
+    requireSastClean: true,
+    requireStaticVerifyClean: true,
+  },
+});
+
+export const DevOpsSREHarness = inheritHarness(BaseCodingHarness, {
+  name: "DevOpsSREHarness",
+  role: "devops",
+  description:
+    "Staff DevOps & Platform SRE building hardened containers, pinned CI/CD workflows, health probes, and telemetry.",
+  additionalInstructions: [
+    "Use multi-stage minimal/distroless container images running as non-root UID.",
+    "Pin third-party CI/CD actions to full commit SHAs with explicit minimal GITHUB_TOKEN permissions.",
+    "Provide /healthz and /readyz probes, graceful SIGTERM shutdown, and redacted structured logging.",
+  ],
 });
 
 export const BackendHarness = inheritHarness(BaseCodingHarness, {
@@ -338,10 +422,15 @@ export const BUILTIN_HARNESSES: Record<string, HarnessProfile> = {
   DebuggingHarness,
   RefactoringHarness,
   FrontendHarness,
+  StaffUIUXDesignerHarness,
+  PrincipalArchitectHarness,
   BackendHarness,
   DatabaseHarness,
   TestingHarness,
   SecurityAuditHarness,
+  RedTeamPentesterHarness,
+  BlueTeamDefenderHarness,
+  DevOpsSREHarness,
   RepositoryAnalystHarness,
   ResearchHarness,
   CodeReviewerHarness,
@@ -416,7 +505,7 @@ export class HarnessRouter {
     // 2. Out-of-distribution or simple/single-step task -> preserve BaseCodingHarness (Section 10)
     const wordCount = task.trim().split(/\s+/).length;
     const hasSpecialistSignals =
-      /\b(debug|fix|error|bug|crash|fail|security|audit|vulnerability|owasp|auth|test|spec|coverage|refactor|frontend|ui|react|next\.js|css|layout|database|sql|schema|migration|docs|readme)\b/i.test(
+      /\b(debug|fix|error|bug|crash|fail|security|audit|vulnerability|owasp|auth|test|spec|coverage|refactor|frontend|ui|ux|design|react|next\.js|css|layout|database|sql|schema|migration|docs|readme|red\s?team|pentest|exploit|blue\s?team|harden|remediate|devops|docker|kubernetes|k8s|ci\/cd|terraform|deploy|architect)\b/i.test(
         lower,
       ) ||
       Boolean(trajectory?.hasFailingChecks) ||
@@ -456,9 +545,11 @@ export class HarnessRouter {
       );
     }
 
-    // Frontend signals (task or project stack + touched files)
-    if (
-      /\b(frontend|ui|ux|component|page|layout|responsive|css|tailwind|react|next\.js|three\.js|animation)\b/.test(
+    // Frontend / Staff UI-UX signals (task or project stack + touched files)
+    if (/\b(design\s?system|ui\/ux|aesthetic|typography|redesign|polish)\b/.test(lower)) {
+      addUnique("StaffUIUXDesignerHarness", "Staff UI/UX design system workload");
+    } else if (
+      /\b(frontend|ui|ux|component|page|layout|responsive|css|tailwind|react|next\.js|three\.js|animation|dashboard)\b/.test(
         lower,
       ) ||
       /\.(tsx|jsx|css|scss)\b/.test(touched) ||
@@ -466,6 +557,20 @@ export class HarnessRouter {
         /\b(build|create|implement|design|page|hero)\b/.test(lower))
     ) {
       addUnique("FrontendHarness", "frontend/UI component or Next.js workload");
+    }
+
+    // Principal architecture signals
+    if (/\b(architect|architecture|system\s?design|domain\s?model)\b/.test(lower)) {
+      addUnique("PrincipalArchitectHarness", "system architecture requirement");
+    }
+
+    // DevOps / SRE signals
+    if (
+      /\b(devops|docker|dockerfile|kubernetes|k8s|ci\/cd|github\s?actions|terraform|helm|deploy|sre|healthcheck)\b/.test(
+        lower,
+      )
+    ) {
+      addUnique("DevOpsSREHarness", "DevOps/infrastructure/deployment workload");
     }
 
     // Database signals
@@ -480,14 +585,20 @@ export class HarnessRouter {
     if (/\b(refactor|restructure|extract|decouple|cleanup)\b/.test(lower)) {
       addUnique("RefactoringHarness", "structural refactoring intent");
     } else if (
-      /\b(api|endpoint|service|controller|middleware|route|backend|server|auth|session|jwt)\b/.test(
+      /\b(api|endpoint|service|controller|middleware|route|backend|server|auth|session|jwt|full-?stack)\b/.test(
         lower,
       )
     ) {
       addUnique("BackendHarness", "backend service/API logic");
     }
 
-    // Security signals (task or trajectory touching auth/security files)
+    // Security / Red Team / Blue Team signals
+    if (/\b(red\s?team|pentest|penetration|exploit|dast|fuzz)\b/.test(lower)) {
+      addUnique("RedTeamPentesterHarness", "offensive Red Team security testing");
+    }
+    if (/\b(blue\s?team|remediate|harden|hardening|patch\s+vulnerabilit)\b/.test(lower)) {
+      addUnique("BlueTeamDefenderHarness", "defensive Blue Team remediation");
+    }
     if (
       trajectory?.touchesSecurityPaths ||
       /\b(auth|login|password|token|jwt|permission|policy|secret|crypto)\b/.test(touched) ||

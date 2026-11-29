@@ -43,6 +43,8 @@ export interface DastRouteSpec {
   param?: string;
   method?: "GET" | "POST";
   jwtToken?: string;
+  probeTraversal?: boolean;
+  probeHeaders?: boolean;
 }
 
 export interface JwtWeakness {
@@ -314,6 +316,70 @@ export class LoopbackDastProber {
     };
   }
 
+  async probePathTraversal(
+    baseUrl: string,
+    routePath: string,
+    param = "file",
+  ): Promise<DastProbeOutcome> {
+    const payloads = ["../../package.json", "../../../../etc/passwd"];
+    for (const payload of payloads) {
+      const url = buildProbeUrl(baseUrl, routePath, param, payload);
+      const res = await this.fetchBounded(url);
+      const body = await res.text();
+      if (
+        res.status === 200 &&
+        (body.includes('"dependencies"') ||
+          body.includes('"workspaces"') ||
+          body.includes("root:x:0:0") ||
+          body.includes("TRAVERSAL_LEAK"))
+      ) {
+        return {
+          vulnerable: true,
+          classification: "exploited",
+          status: res.status,
+          indicator: `Path traversal disclosed sensitive file via ${payload}`,
+          url: url.toString(),
+          method: "GET",
+        };
+      }
+    }
+    return {
+      vulnerable: false,
+      classification: "blocked",
+      status: 403,
+      indicator: "Path traversal payloads blocked or denied",
+      url: buildProbeUrl(baseUrl, routePath, param, payloads[0] ?? "").toString(),
+      method: "GET",
+    };
+  }
+
+  async probeSecurityHeaders(baseUrl: string, routePath: string): Promise<DastProbeOutcome> {
+    const url = assertLoopbackTarget(new URL(routePath, baseUrl).toString());
+    const res = await this.fetchBounded(url);
+    const missing: string[] = [];
+    if (!res.headers.get("content-security-policy")) missing.push("Content-Security-Policy");
+    if (!res.headers.get("x-content-type-options")) missing.push("X-Content-Type-Options");
+    if (!res.headers.get("x-frame-options")) missing.push("X-Frame-Options");
+    if (missing.length > 0) {
+      return {
+        vulnerable: true,
+        classification: "exploited",
+        status: res.status,
+        indicator: `Missing HTTP security header(s): ${missing.join(", ")}`,
+        url: url.toString(),
+        method: "GET",
+      };
+    }
+    return {
+      vulnerable: false,
+      classification: "clean",
+      status: res.status,
+      indicator: "Required CSP, nosniff, and X-Frame-Options headers enforced",
+      url: url.toString(),
+      method: "GET",
+    };
+  }
+
   async runEndpointSweep(
     baseUrl: string,
     routes: readonly DastRouteSpec[] = [{ path: "/", param: "q" }],
@@ -347,6 +413,24 @@ export class LoopbackDastProber {
           label: "SQLi",
           fn: () => this.probeSqli(baseUrl, route.path, param),
         },
+        ...(route.probeTraversal || /file|download|read/i.test(route.path)
+          ? [
+              {
+                category: "A01_BROKEN_ACCESS_CONTROL" as const,
+                label: "PathTraversal",
+                fn: () => this.probePathTraversal(baseUrl, route.path, param),
+              },
+            ]
+          : []),
+        ...(route.probeHeaders
+          ? [
+              {
+                category: "A02_SECURITY_MISCONFIGURATION" as const,
+                label: "SecHeaders",
+                fn: () => this.probeSecurityHeaders(baseUrl, route.path),
+              },
+            ]
+          : []),
       ];
 
       for (const probe of probes) {

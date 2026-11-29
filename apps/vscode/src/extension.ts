@@ -108,9 +108,15 @@ export class TerminusSidebarWebviewProvider implements VscodeWebviewViewProvider
 
   resolveWebviewView(webviewView: VscodeWebviewViewLike): void {
     this.currentView = webviewView;
-    if (webviewView.webview.options) {
-      webviewView.webview.options.enableScripts = true;
-      webviewView.webview.options.retainContextWhenHidden = true;
+    try {
+      webviewView.webview.options = {
+        ...(webviewView.webview.options ?? {}),
+        enableScripts: true,
+      };
+    } catch {
+      if (webviewView.webview.options) {
+        webviewView.webview.options.enableScripts = true;
+      }
     }
 
     const bootstrap = {
@@ -123,6 +129,7 @@ export class TerminusSidebarWebviewProvider implements VscodeWebviewViewProvider
       instructions: this.bridge.getInstructionHierarchy(this.workspaceRoot),
       security: this.bridge.getSecurityOverview(this.workspaceRoot),
       tools: this.bridge.getActiveTools(this.workspaceRoot),
+      usage: this.bridge.getUsageOverview(this.workspaceRoot),
     };
 
     webviewView.webview.html = renderWorkspaceHtml(bootstrap, {
@@ -228,6 +235,7 @@ export function activateTerminusVscodeExtension(
       instructions: bridge.getInstructionHierarchy(workspaceRoot),
       security: bridge.getSecurityOverview(workspaceRoot),
       tools: bridge.getActiveTools(workspaceRoot),
+      usage: bridge.getUsageOverview(workspaceRoot),
     };
 
     panel.webview.html = renderWorkspaceHtml(bootstrap, {

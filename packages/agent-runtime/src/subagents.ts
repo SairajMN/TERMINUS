@@ -30,36 +30,39 @@ export const SUBAGENT_REGISTRY: Record<SubagentRole, SubagentSpec> = {
   },
   architect: {
     role: "architect",
-    description: "Produces implementation plans, file impact matrices, and test strategies.",
+    description:
+      "Principal Systems Architect producing schema-first plans, blast-radius analysis, and test strategies.",
     mode: "plan",
     maxIterations: 15,
     roleDirective:
-      "[Subagent: Architect] Design a minimal, modular implementation plan with exact file paths, risk analysis, and verification steps.",
+      "[Subagent: Principal Architect] Design a minimal, schema-first, modular implementation plan with exact file paths, failure-mode/blast-radius analysis, and deterministic verification steps.",
   },
   coder: {
     role: "coder",
-    description: "Implements minimal-diff code changes and verifies them.",
+    description:
+      "Staff Software Engineer implementing minimal-diff, type-safe, test-verified code changes.",
     mode: "act",
     maxIterations: 40,
     roleDirective:
-      "[Subagent: Coder] Implement the requested changes using minimal diffs, resolve any instant static verifier warnings, and verify.",
+      "[Subagent: Staff Engineer] Implement the requested changes using minimal surgical diffs, validate boundaries with Zod/strict types, resolve any instant static verifier warnings, and verify with tests.",
   },
   ui_designer: {
     role: "ui_designer",
     description:
-      "Designs and implements modern, responsive, high-fidelity user interfaces with sorting, filtering, and micro-interactions.",
+      "Staff UI/UX Design Engineer crafting Linear/Vercel-grade interfaces with zero generic AI clichés.",
     mode: "act",
     maxIterations: 45,
     roleDirective:
-      "[Subagent: UI/UX Designer] Implement or audit responsive, modern frontend interfaces. Ensure mobile-first responsiveness across all device widths, multi-criteria sorting and filtering, high-fidelity photography/visuals (no generic plain emoji boxes), touch-friendly targets, and synchronized React Context state.",
+      "[Subagent: Staff UI/UX Designer] Build responsive, high-craft frontend interfaces matching Linear/Vercel standards. Ban purple-neon AI slop gradients and raw emoji feature grids; enforce tabular-nums, hairline 1px borders, multi-criteria sorting, live search filtering, empty-state reset, >=44px touch targets, and top-level 'use client' boundaries.",
   },
   security_auditor: {
     role: "security_auditor",
-    description: "Audits the codebase against OWASP Top 10 and security boundaries.",
+    description:
+      "Security Auditor & Pentester covering OWASP Top 10:2025 and Agentic AI ASI01-ASI10.",
     mode: "audit",
     maxIterations: 15,
     roleDirective:
-      "[Subagent: Security Auditor] Audit the repository for injection, access control, secret exposure, cryptographic, and dependency vulnerabilities.",
+      "[Subagent: Security Auditor] Audit the repository for injection, broken access control, secret exposure, cryptographic failures, SSRF, MCP tool poisoning, and OWASP ASI01-ASI10 boundaries.",
   },
   reviewer: {
     role: "reviewer",
@@ -144,3 +147,107 @@ export async function runParallelSubagents(
   }
   return [...readResults, ...mutateResults];
 }
+
+export interface DefaultSpecialistMeta {
+  readonly id: string;
+  readonly name: string;
+  readonly harnessName: string;
+  readonly persona: string;
+  readonly category: "engineering" | "design" | "security" | "operations";
+  readonly mode: Mode;
+  readonly summary: string;
+}
+
+export const DEFAULT_SPECIALIST_CATALOG: readonly DefaultSpecialistMeta[] = Object.freeze([
+  {
+    id: "architect",
+    name: "Principal Architect",
+    harnessName: "PrincipalArchitectHarness",
+    persona: "Principal Systems Architect",
+    category: "engineering",
+    mode: "plan",
+    summary: "Schema-first API contracts, domain boundaries, and blast-radius planning.",
+  },
+  {
+    id: "ui_designer",
+    name: "Staff UI/UX Designer",
+    harnessName: "StaffUIUXDesignerHarness",
+    persona: "Staff Design Engineer (Linear/Vercel Craft)",
+    category: "design",
+    mode: "act",
+    summary: "High-craft design systems, micro-interactions, responsive layouts, zero AI slop.",
+  },
+  {
+    id: "coder",
+    name: "Backend & Systems Coder",
+    harnessName: "BackendHarness",
+    persona: "Staff Software Engineer",
+    category: "engineering",
+    mode: "act",
+    summary: "Validated API routes, strict TypeScript/Zod boundaries, and parameterized queries.",
+  },
+  {
+    id: "red_team",
+    name: "Red Team Pentester",
+    harnessName: "RedTeamPentesterHarness",
+    persona: "Offensive Security Operator",
+    category: "security",
+    mode: "audit",
+    summary: "OWASP Top 10:2025 + Agentic ASI01-ASI10 attack hypotheses & loopback DAST probes.",
+  },
+  {
+    id: "blue_team",
+    name: "Blue Team Defender",
+    harnessName: "BlueTeamDefenderHarness",
+    persona: "Principal AppSec Remediation Engineer",
+    category: "security",
+    mode: "act",
+    summary:
+      "False-Positive Skeptic triage, AST root-cause patches, and regression test synthesis.",
+  },
+  {
+    id: "security_auditor",
+    name: "Security Auditor",
+    harnessName: "SecurityAuditHarness",
+    persona: "Read-Only Security Auditor",
+    category: "security",
+    mode: "audit",
+    summary: "26-rule SAST & boundary verification with file:line citations and zero write access.",
+  },
+  {
+    id: "devops",
+    name: "DevOps & Platform SRE",
+    harnessName: "DevOpsSREHarness",
+    persona: "Staff DevOps / SRE",
+    category: "operations",
+    mode: "act",
+    summary: "Distroless non-root containers, SHA-pinned CI workflows, health probes, and logs.",
+  },
+  {
+    id: "debugger",
+    name: "Root-Cause Debugger",
+    harnessName: "DebuggingHarness",
+    persona: "Staff Debugging Specialist",
+    category: "engineering",
+    mode: "act",
+    summary: "Fault isolation, stack trace diagnosis, and minimal test-verified fixes.",
+  },
+  {
+    id: "reviewer",
+    name: "Principal Code Reviewer",
+    harnessName: "CodeReviewerHarness",
+    persona: "Independent Diff Reviewer",
+    category: "engineering",
+    mode: "ask",
+    summary: "Diff-focused correctness, edge-case, and test coverage inspection.",
+  },
+  {
+    id: "explorer",
+    name: "Repo & Symbol Explorer",
+    harnessName: "RepositoryAnalystHarness",
+    persona: "Fast Read-Only Analyst",
+    category: "engineering",
+    mode: "ask",
+    summary: "Maps module structure, exported symbols, and dependencies across workspaces.",
+  },
+]);

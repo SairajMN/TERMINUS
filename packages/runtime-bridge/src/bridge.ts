@@ -38,6 +38,7 @@ import {
   BudgetTracker,
   type ModelGateway,
   type ProviderName,
+  resolveNebiusModel,
   selectGateway,
 } from "@terminus/model-gateway";
 import { PermissionEngine } from "@terminus/permission-engine";
@@ -51,6 +52,7 @@ import type {
   ToolDefinition,
 } from "@terminus/shared";
 import { createTools } from "@terminus/tool-runtime";
+import { loadWorkspaceAndUserEnv } from "./env";
 import { EventStreamHub, type RuntimeEventEnvelope, type RuntimeEventPayload } from "./events";
 
 export type WorkspaceExecutionMode = Mode | "orchestrate";
@@ -138,10 +140,20 @@ export interface RegisteredToolSummary {
   enabled: boolean;
 }
 
+export interface AvailableModelProfile {
+  id: string;
+  name: string;
+  contextTokens?: number;
+  tag?: "coding" | "reasoning" | "fast" | "general" | "vision";
+  description?: string;
+}
+
 export interface ProviderProfileConfig {
   provider: ProviderName;
   displayName: string;
   defaultModel: string;
+  selectedModel?: string;
+  availableModels?: AvailableModelProfile[];
   endpoint?: string;
   secretKeyRef: string;
   hasApiKeyConfigured: boolean;
@@ -218,6 +230,8 @@ interface ManagedSessionRuntime {
   >;
   sessionApprovedPatterns: Set<string>;
   approver?: Approver;
+  provider?: ProviderName;
+  model?: string;
 }
 
 const computeUnifiedDiff = (
@@ -304,6 +318,10 @@ export class TerminusRuntimeBridge {
   private readonly defaultWorkspaceRoot: string;
   private readonly gatewayFactory: (provider?: ProviderName, model?: string) => ModelGateway;
   private readonly orchestrator: MasterOrchestrator;
+  private readonly selectedModels = new Map<ProviderName, string>();
+  private activeProvider: ProviderName = "nebius";
+  readonly apiKeyCache = new Map<string, string>();
+  private hydrationPromise?: Promise<void>;
   private approvalSeq = 0;
 
   constructor(options?: {
@@ -315,8 +333,11 @@ export class TerminusRuntimeBridge {
     skillRegistry?: SkillRegistryManager;
   }) {
     this.defaultWorkspaceRoot = options?.workspaceRoot ?? process.cwd();
+    loadWorkspaceAndUserEnv(this.defaultWorkspaceRoot);
+    this.syncEnvironmentApiKeys();
     this.store = options?.store ?? new SessionStore();
     this.secretVault = options?.secretVault ?? new InMemorySecretVault();
+    this.hydrationPromise = this.hydrateVaultSecrets();
     this.mcpManager = new McpConnectionManager({ secretVault: this.secretVault });
     this.extensionHost = new ExtensionHost();
     this.skillRegistry = options?.skillRegistry ?? new SkillRegistryManager();
@@ -326,7 +347,10 @@ export class TerminusRuntimeBridge {
       options?.gatewayFactory ??
       ((provider, model) => {
         if (options?.gateway) return options.gateway;
-        return selectGateway({ provider, model }).gateway;
+        const p = (provider ?? this.activeProvider ?? "nebius") as ProviderName;
+        const effectiveModel = model ?? this.getSelectedModel(p);
+        const apiKey = this.apiKeyCache.get(p) ?? process.env[`${p.toUpperCase()}_API_KEY`];
+        return selectGateway({ provider: p, model: effectiveModel, apiKey }).gateway;
       });
 
     // Forward MCP & Extension health transitions to the event stream
@@ -347,6 +371,70 @@ export class TerminusRuntimeBridge {
         reason: state.lastError,
       });
     });
+  }
+
+  getActiveProvider(): ProviderName {
+    return this.activeProvider;
+  }
+
+  setActiveProvider(provider: ProviderName): void {
+    this.activeProvider = provider;
+  }
+
+  syncEnvironmentApiKeys(): void {
+    const providers: ProviderName[] = [
+      "nebius",
+      "anthropic",
+      "openai",
+      "gemini",
+      "openrouter",
+      "deepseek",
+      "groq",
+    ];
+    for (const p of providers) {
+      const envKey = `${p.toUpperCase()}_API_KEY`;
+      const val = process.env[envKey]?.trim();
+      if (val) {
+        this.apiKeyCache.set(p, val);
+      }
+    }
+  }
+
+  async hydrateVaultSecrets(): Promise<void> {
+    const providers: ProviderName[] = [
+      "nebius",
+      "anthropic",
+      "openai",
+      "gemini",
+      "openrouter",
+      "deepseek",
+      "groq",
+    ];
+    for (const p of providers) {
+      try {
+        const secret = await this.secretVault.getSecret(`provider:${p}:api_key`);
+        if (secret?.trim()) {
+          if (!this.apiKeyCache.has(p)) {
+            this.apiKeyCache.set(p, secret.trim());
+          }
+          const envKey = `${p.toUpperCase()}_API_KEY`;
+          if (!process.env[envKey]?.trim()) {
+            process.env[envKey] = secret.trim();
+          }
+        }
+      } catch {
+        // Vault may not be ready or available synchronously
+      }
+    }
+  }
+
+  hasKeyForProvider(provider: ProviderName): boolean {
+    if (provider === "ollama") return true;
+    const cached = this.apiKeyCache.get(provider);
+    if (cached?.trim()) return true;
+    const envKey = `${provider.toUpperCase()}_API_KEY`;
+    const envVal = process.env[envKey];
+    return Boolean(envVal?.trim());
   }
 
   private emit(sessionId: string, payload: RuntimeEventPayload): RuntimeEventEnvelope {
@@ -374,19 +462,22 @@ export class TerminusRuntimeBridge {
     const sessionId = this.store.createSession(workspaceRoot, task);
 
     const budgetConfig: ExecutionBudgetConfig = {
-      maxTokens: input?.budget?.maxTokens ?? 120_000,
-      maxCostUsd: input?.budget?.maxCostUsd ?? 2.0,
-      maxToolCalls: input?.budget?.maxToolCalls ?? 60,
+      maxTokens: input?.budget?.maxTokens ?? 0,
+      maxCostUsd: input?.budget?.maxCostUsd ?? 0,
+      maxToolCalls: input?.budget?.maxToolCalls ?? 0,
       maxParallelAgents: input?.budget?.maxParallelAgents ?? 4,
-      commandTimeoutMs: input?.budget?.commandTimeoutMs ?? 30_000,
+      commandTimeoutMs: input?.budget?.commandTimeoutMs ?? 60_000,
     };
 
     const gate = new CooperativeExecutionGate();
     const abortController = new AbortController();
     const budgetTracker = new BudgetTracker({
-      maxTokens: budgetConfig.maxTokens,
-      maxCostUsd: budgetConfig.maxCostUsd,
-      model: input?.model,
+      maxTokens: budgetConfig.maxTokens > 0 ? budgetConfig.maxTokens : undefined,
+      maxCostUsd: budgetConfig.maxCostUsd > 0 ? budgetConfig.maxCostUsd : undefined,
+      model:
+        input?.model ??
+        this.selectedModels.get(input?.provider ?? "nebius") ??
+        "Qwen/Qwen3-235B-A22B-Instruct-2507",
     });
 
     const runtime: ManagedSessionRuntime = {
@@ -409,6 +500,8 @@ export class TerminusRuntimeBridge {
       specialists: new Map(),
       pendingApprovals: new Map(),
       sessionApprovedPatterns: new Set(),
+      provider: input?.provider,
+      model: input?.model,
     };
 
     const approver = async (req: {
@@ -503,30 +596,25 @@ export class TerminusRuntimeBridge {
       ];
     };
 
-    let gateway: ModelGateway;
-    try {
-      gateway = this.gatewayFactory(input?.provider, input?.model);
-    } catch {
-      // Allow offline GUI creation when no API key is set yet
-      gateway = {
-        complete: () => ({
-          [Symbol.asyncIterator]: () => ({
-            next: async () => {
-              throw new Error("Model provider is offline or missing API credentials.");
-            },
-          }),
-        }),
-      };
-    }
+    const dynamicGateway: ModelGateway = {
+      complete: (request, signal) => {
+        loadWorkspaceAndUserEnv(this.defaultWorkspaceRoot);
+        this.syncEnvironmentApiKeys();
+        const p = (runtime.provider ?? this.activeProvider ?? "nebius") as ProviderName;
+        const m = runtime.model ?? this.getSelectedModel(p);
+        const gw = this.gatewayFactory(p, m);
+        return gw.complete(request, signal);
+      },
+    };
 
     let activeCallId = 0;
     const agent = createAgent({
       workspaceRoot,
-      gateway,
+      gateway: dynamicGateway,
       approver,
       mode: mode === "orchestrate" ? "act" : mode,
       store: this.store,
-      maxTokens: budgetConfig.maxTokens,
+      maxTokens: budgetConfig.maxTokens > 0 ? budgetConfig.maxTokens : undefined,
       commandTimeoutMs: budgetConfig.commandTimeoutMs,
       executionGate: gate,
       getExtraTools: getDynamicExtraTools,
@@ -670,42 +758,43 @@ export class TerminusRuntimeBridge {
     const costPct = maxCostUsd > 0 ? (snap.estimatedCostUsd / maxCostUsd) * 100 : 0;
     const toolPct = maxToolCalls > 0 ? (runtime.toolCallCount / maxToolCalls) * 100 : 0;
 
-    if (tokenPct >= 80) {
-      const halted = snap.totalTokens >= maxTokens;
-      if (halted) runtime.abortController.abort(new Error("Token budget exhausted"));
+    if (maxTokens > 0 && tokenPct >= 100) {
+      runtime.abortController.abort(new Error("Token budget exhausted"));
       this.emit(runtime.sessionId, {
         type: "budget.warning",
         metric: "tokens",
         used: snap.totalTokens,
         limit: maxTokens,
-        percentage: Math.round(tokenPct),
-        halted,
+        percentage: 100,
+        halted: true,
       });
     }
 
-    if (costPct >= 80) {
-      const halted = snap.estimatedCostUsd >= maxCostUsd;
-      if (halted) runtime.abortController.abort(new Error("Session USD cost budget exhausted"));
+    if (maxCostUsd > 0 && costPct >= 100) {
+      runtime.abortController.abort(
+        new Error(
+          `Session USD cost budget exhausted ($${snap.estimatedCostUsd.toFixed(2)} >= $${maxCostUsd.toFixed(2)})`,
+        ),
+      );
       this.emit(runtime.sessionId, {
         type: "budget.warning",
         metric: "cost_usd",
         used: snap.estimatedCostUsd,
         limit: maxCostUsd,
-        percentage: Math.round(costPct),
-        halted,
+        percentage: 100,
+        halted: true,
       });
     }
 
-    if (toolPct >= 80) {
-      const halted = runtime.toolCallCount >= maxToolCalls;
-      if (halted) runtime.abortController.abort(new Error("Tool call budget exhausted"));
+    if (maxToolCalls > 0 && toolPct >= 100) {
+      runtime.abortController.abort(new Error("Tool call budget exhausted"));
       this.emit(runtime.sessionId, {
         type: "budget.warning",
         metric: "tool_calls",
         used: runtime.toolCallCount,
         limit: maxToolCalls,
-        percentage: Math.round(toolPct),
-        halted,
+        percentage: 100,
+        halted: true,
       });
     }
   }
@@ -716,6 +805,7 @@ export class TerminusRuntimeBridge {
     mode?: WorkspaceExecutionMode;
     provider?: ProviderName;
     model?: string;
+    budget?: Partial<ExecutionBudgetConfig>;
   }): Promise<{
     sessionId: string;
     outcome: "completed" | "cancelled" | "failed";
@@ -726,6 +816,23 @@ export class TerminusRuntimeBridge {
     if (!runtime) throw new Error(`Session "${input.sessionId}" not found`);
 
     if (input.mode) runtime.mode = input.mode;
+    if (input.provider) runtime.provider = input.provider;
+    if (input.model) runtime.model = input.model;
+    if (input.budget) {
+      if (input.budget.maxCostUsd !== undefined) {
+        runtime.budgetConfig.maxCostUsd = input.budget.maxCostUsd;
+      }
+      if (input.budget.maxTokens !== undefined) {
+        runtime.budgetConfig.maxTokens = input.budget.maxTokens;
+      }
+      runtime.budgetTracker.setLimits({
+        maxCostUsd:
+          runtime.budgetConfig.maxCostUsd > 0 ? runtime.budgetConfig.maxCostUsd : undefined,
+        maxTokens: runtime.budgetConfig.maxTokens > 0 ? runtime.budgetConfig.maxTokens : undefined,
+      });
+    }
+    loadWorkspaceAndUserEnv(this.defaultWorkspaceRoot);
+    this.syncEnvironmentApiKeys();
     runtime.task = input.prompt;
     runtime.abortController = new AbortController();
     runtime.status = "running";
@@ -818,7 +925,9 @@ export class TerminusRuntimeBridge {
   }> {
     let gateway: ModelGateway;
     try {
-      gateway = this.gatewayFactory(provider, model);
+      const effectiveProvider = provider ?? runtime.provider ?? this.activeProvider ?? "nebius";
+      const effectiveModel = model ?? runtime.model ?? this.getSelectedModel(effectiveProvider);
+      gateway = this.gatewayFactory(effectiveProvider, effectiveModel);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       runtime.status = "failed";
@@ -1064,6 +1173,7 @@ export class TerminusRuntimeBridge {
       : this.store.allSessions(30);
     return rows.map((r) => {
       const active = this.sessions.get(r.id);
+      const snap = active?.budgetTracker.snapshot();
       return {
         sessionId: r.id,
         workspaceRoot: r.workspace,
@@ -1071,6 +1181,9 @@ export class TerminusRuntimeBridge {
         state: active?.stage ?? r.state,
         status: active?.status ?? (r.state === "completed" ? "completed" : "idle"),
         mode: active?.mode ?? "act",
+        totalTokens: snap?.totalTokens ?? 0,
+        estimatedCostUsd: snap?.estimatedCostUsd ?? 0,
+        toolCallCount: active?.toolCallCount ?? 0,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -1213,11 +1326,11 @@ export class TerminusRuntimeBridge {
     const runtime = this.sessions.get(sessionId);
     return (
       runtime?.budgetConfig ?? {
-        maxTokens: 120_000,
-        maxCostUsd: 2.0,
-        maxToolCalls: 60,
+        maxTokens: 0,
+        maxCostUsd: 0,
+        maxToolCalls: 0,
         maxParallelAgents: 4,
-        commandTimeoutMs: 30_000,
+        commandTimeoutMs: 60_000,
       }
     );
   }
@@ -1232,6 +1345,10 @@ export class TerminusRuntimeBridge {
       ...runtime.budgetConfig,
       ...patch,
     };
+    runtime.budgetTracker.setLimits({
+      maxCostUsd: runtime.budgetConfig.maxCostUsd > 0 ? runtime.budgetConfig.maxCostUsd : undefined,
+      maxTokens: runtime.budgetConfig.maxTokens > 0 ? runtime.budgetConfig.maxTokens : undefined,
+    });
     this.checkAndEnforceBudgets(runtime);
     return { ...runtime.budgetConfig };
   }
@@ -1446,64 +1563,427 @@ export class TerminusRuntimeBridge {
   }
 
   listProviders(): ProviderProfileConfig[] {
+    const nebiusSelected = resolveNebiusModel(
+      this.selectedModels.get("nebius") ?? "Qwen/Qwen3-235B-A22B-Instruct-2507",
+    );
     return [
       {
         provider: "nebius",
-        displayName: "Nebius Token Factory (NVIDIA Nemotron)",
-        defaultModel: "nvidia/nemotron-3-super-120b-a12b",
-        endpoint: "https://api.studio.nebius.com/v1/",
+        displayName: "Nebius Token Factory (NVIDIA / Qwen / DeepSeek / GLM / MiniMax)",
+        defaultModel: "Qwen/Qwen3-235B-A22B-Instruct-2507",
+        selectedModel: nebiusSelected,
+        endpoint: "https://api.tokenfactory.us-central1.nebius.com/v1/",
         secretKeyRef: "provider:nebius:api_key",
-        hasApiKeyConfigured: Boolean(
-          process.env.NEBIUS_API_KEY || this.secretVault.getSecret("provider:nebius:api_key"),
-        ),
+        hasApiKeyConfigured: this.hasKeyForProvider("nebius"),
         fallbackProvider: "anthropic",
-        contextWindowTokens: 128_000,
+        contextWindowTokens: 262_144,
+        availableModels: [
+          {
+            id: "Qwen/Qwen3-235B-A22B-Instruct-2507",
+            name: "Qwen3 235B Instruct (MoE)",
+            contextTokens: 262_144,
+            tag: "coding",
+            description: "★ Best for Coding & Architecture · 235B MoE · 262K ctx",
+          },
+          {
+            id: "nvidia/nemotron-3-super-120b-a12b",
+            name: "Nemotron 3 Super 120B",
+            contextTokens: 256_000,
+            tag: "coding",
+            description: "★ Best for Agent Loops · NVIDIA 120B MoE flagship · 256K ctx",
+          },
+          {
+            id: "nvidia/Nemotron-3-Ultra-550b-a55b",
+            name: "Nemotron 3 Ultra 550B",
+            contextTokens: 1_024_000,
+            tag: "reasoning",
+            description: "★ Best for 1M Full-Repo & Red-Team Proofs · 550B MoE giant",
+          },
+          {
+            id: "deepseek-ai/DeepSeek-R1-0528",
+            name: "DeepSeek R1 (0528)",
+            contextTokens: 128_000,
+            tag: "reasoning",
+            description: "★ Best for Offensive Red Team & Deep Security Audits · 685B Reasoning",
+          },
+          {
+            id: "deepseek-ai/DeepSeek-V3-0324",
+            name: "DeepSeek V3 (0324)",
+            contextTokens: 128_000,
+            tag: "coding",
+            description: "★ Best for Full-Stack Coding & Fast Remediation · 685B MoE",
+          },
+          {
+            id: "zai-org/GLM-5.1",
+            name: "GLM 5.1 (Z.ai)",
+            contextTokens: 200_000,
+            tag: "general",
+            description: "★ Best for Staff UI/UX Design & Systems Thinking · 750B MoE · 200K ctx",
+          },
+          {
+            id: "MiniMaxAI/MiniMax-M3",
+            name: "MiniMax M3 (1M)",
+            contextTokens: 1_048_576,
+            tag: "general",
+            description: "428B parameter · 1,049K ctx · Full codebase reasoning",
+          },
+          {
+            id: "openai/gpt-oss-120b",
+            name: "GPT-OSS 120B (OpenAI)",
+            contextTokens: 131_072,
+            tag: "coding",
+            description: "OpenAI 120B open weights · 131K ctx · Precision code generation",
+          },
+          {
+            id: "Qwen/Qwen2.5-Coder-32B-Instruct",
+            name: "Qwen 2.5 Coder 32B",
+            contextTokens: 32_768,
+            tag: "coding",
+            description: "Dedicated dense 32B code specialist · Fast local-class latency",
+          },
+          {
+            id: "Qwen/Qwen3-30B-A3B-Instruct-2507",
+            name: "Qwen3 30B Fast (MoE)",
+            contextTokens: 262_144,
+            tag: "fast",
+            description: "★ Best for Fast Subagents · 30B/3B active MoE · 262K ctx",
+          },
+          {
+            id: "nvidia/Nemotron-3_5-Lightning",
+            name: "Nemotron 3.5 Lightning (1M)",
+            contextTokens: 1_024_000,
+            tag: "fast",
+            description: "30B high-throughput · 1,024K ctx · Sub-second response latency",
+          },
+          {
+            id: "NousResearch/Hermes-4-405B",
+            name: "Hermes 4 405B",
+            contextTokens: 128_000,
+            tag: "reasoning",
+            description: "NousResearch 405B frontier instruct model · Complex problem solver",
+          },
+          {
+            id: "google/gemma-3-27b-it",
+            name: "Gemma 3 27B IT",
+            contextTokens: 110_000,
+            tag: "general",
+            description: "Google Gemma 3 27B instruction-tuned · 110K ctx",
+          },
+          {
+            id: "Qwen/Qwen3.8-27B",
+            name: "Qwen 3.8 27B",
+            contextTokens: 32_768,
+            tag: "coding",
+            description: "Dense 27B daily driver for fast coding and tool loops",
+          },
+          {
+            id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
+            name: "Nemotron 3 Nano 30B",
+            contextTokens: 262_144,
+            tag: "fast",
+            description: "30B ultra-lightweight nano agent runner · 262K ctx",
+          },
+        ],
       },
       {
         provider: "anthropic",
         displayName: "Anthropic Claude",
         defaultModel: "claude-sonnet-4-6",
+        selectedModel: this.selectedModels.get("anthropic") ?? "claude-sonnet-4-6",
         secretKeyRef: "provider:anthropic:api_key",
-        hasApiKeyConfigured: Boolean(
-          process.env.ANTHROPIC_API_KEY || this.secretVault.getSecret("provider:anthropic:api_key"),
-        ),
+        hasApiKeyConfigured: this.hasKeyForProvider("anthropic"),
         fallbackProvider: "openai",
         contextWindowTokens: 200_000,
+        availableModels: [
+          {
+            id: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            contextTokens: 200_000,
+            tag: "coding",
+            description: "★ Best for Coding, UI/UX Craft & Secure Refactoring · 200K ctx",
+          },
+          {
+            id: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            contextTokens: 200_000,
+            tag: "reasoning",
+            description: "★ Best for Principal Architecture & Red-Team Exploits · 200K ctx",
+          },
+          {
+            id: "claude-haiku-3-5",
+            name: "Claude Haiku 3.5",
+            contextTokens: 200_000,
+            tag: "fast",
+            description: "Lightweight, ultra-fast subagent execution",
+          },
+        ],
       },
       {
         provider: "openai",
         displayName: "OpenAI",
         defaultModel: "gpt-5.4",
+        selectedModel: this.selectedModels.get("openai") ?? "gpt-5.4",
         secretKeyRef: "provider:openai:api_key",
-        hasApiKeyConfigured: Boolean(
-          process.env.OPENAI_API_KEY || this.secretVault.getSecret("provider:openai:api_key"),
-        ),
+        hasApiKeyConfigured: this.hasKeyForProvider("openai"),
         contextWindowTokens: 128_000,
+        availableModels: [
+          {
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            contextTokens: 128_000,
+            tag: "coding",
+            description: "★ Best for Coding & Backend Engineering · Flagship model",
+          },
+          {
+            id: "gpt-4o",
+            name: "GPT-4o",
+            contextTokens: 128_000,
+            tag: "general",
+            description: "Multimodal omni model",
+          },
+          {
+            id: "gpt-4o-mini",
+            name: "GPT-4o Mini",
+            contextTokens: 128_000,
+            tag: "fast",
+            description: "Fast, lightweight daily driver",
+          },
+        ],
       },
       {
         provider: "gemini",
         displayName: "Google Gemini",
         defaultModel: "gemini-2.5-pro",
+        selectedModel: this.selectedModels.get("gemini") ?? "gemini-2.5-pro",
         secretKeyRef: "provider:gemini:api_key",
-        hasApiKeyConfigured: Boolean(
-          process.env.GEMINI_API_KEY || this.secretVault.getSecret("provider:gemini:api_key"),
-        ),
+        hasApiKeyConfigured: this.hasKeyForProvider("gemini"),
         contextWindowTokens: 1_000_000,
+        availableModels: [
+          {
+            id: "gemini-2.5-pro",
+            name: "Gemini 2.5 Pro (1M)",
+            contextTokens: 1_000_000,
+            tag: "coding",
+            description: "★ Best for 1M Full-Codebase Audits & Architecture · 1M ctx",
+          },
+          {
+            id: "gemini-2.5-flash",
+            name: "Gemini 2.5 Flash (1M)",
+            contextTokens: 1_000_000,
+            tag: "fast",
+            description: "Ultra-fast 1M context daily driver",
+          },
+        ],
+      },
+      {
+        provider: "openrouter",
+        displayName: "OpenRouter (Unified Multi-Model Gateway)",
+        defaultModel: "anthropic/claude-sonnet-4-6",
+        selectedModel: this.selectedModels.get("openrouter") ?? "anthropic/claude-sonnet-4-6",
+        endpoint: "https://openrouter.ai/api/v1/",
+        secretKeyRef: "provider:openrouter:api_key",
+        hasApiKeyConfigured: this.hasKeyForProvider("openrouter"),
+        contextWindowTokens: 200_000,
+        availableModels: [
+          {
+            id: "anthropic/claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6 (via OpenRouter)",
+            contextTokens: 200_000,
+            tag: "coding",
+            description: "★ Best for Multi-Provider BYOK Coding & UI Craft",
+          },
+          {
+            id: "openai/gpt-5.4",
+            name: "GPT-5.4 (via OpenRouter)",
+            contextTokens: 128_000,
+            tag: "coding",
+            description: "Flagship OpenAI coding model via unified key",
+          },
+          {
+            id: "deepseek/deepseek-r1",
+            name: "DeepSeek R1 (via OpenRouter)",
+            contextTokens: 128_000,
+            tag: "reasoning",
+            description: "Frontier security & algorithmic reasoning",
+          },
+          {
+            id: "qwen/qwen3-coder",
+            name: "Qwen3 Coder (via OpenRouter)",
+            contextTokens: 262_144,
+            tag: "coding",
+            description: "Dedicated agentic software engineering model",
+          },
+        ],
+      },
+      {
+        provider: "deepseek",
+        displayName: "DeepSeek Direct API",
+        defaultModel: "deepseek-chat",
+        selectedModel: this.selectedModels.get("deepseek") ?? "deepseek-chat",
+        endpoint: "https://api.deepseek.com/v1/",
+        secretKeyRef: "provider:deepseek:api_key",
+        hasApiKeyConfigured: this.hasKeyForProvider("deepseek"),
+        contextWindowTokens: 128_000,
+        availableModels: [
+          {
+            id: "deepseek-chat",
+            name: "DeepSeek V3 Chat",
+            contextTokens: 128_000,
+            tag: "coding",
+            description: "★ Best Cost/Performance Coding & Tool-Use Model",
+          },
+          {
+            id: "deepseek-reasoner",
+            name: "DeepSeek R1 Reasoner",
+            contextTokens: 128_000,
+            tag: "reasoning",
+            description: "★ Deep Security Threat Modeling & Proof Verification",
+          },
+        ],
+      },
+      {
+        provider: "groq",
+        displayName: "Groq LPU Inference",
+        defaultModel: "llama-3.3-70b-versatile",
+        selectedModel: this.selectedModels.get("groq") ?? "llama-3.3-70b-versatile",
+        endpoint: "https://api.groq.com/openai/v1/",
+        secretKeyRef: "provider:groq:api_key",
+        hasApiKeyConfigured: this.hasKeyForProvider("groq"),
+        contextWindowTokens: 128_000,
+        availableModels: [
+          {
+            id: "llama-3.3-70b-versatile",
+            name: "Llama 3.3 70B (Groq)",
+            contextTokens: 128_000,
+            tag: "fast",
+            description: "★ Best Ultra-Low-Latency Subagent & Triage Runner",
+          },
+          {
+            id: "qwen-qwq-32b",
+            name: "Qwen QwQ 32B (Groq)",
+            contextTokens: 128_000,
+            tag: "reasoning",
+            description: "High-speed reasoning over Groq LPU",
+          },
+        ],
       },
       {
         provider: "ollama",
-        displayName: "Ollama (Local Models)",
+        displayName: "Ollama (Local Air-Gapped Models)",
         defaultModel: "qwen2.5-coder:32b",
+        selectedModel: this.selectedModels.get("ollama") ?? "qwen2.5-coder:32b",
         endpoint: "http://127.0.0.1:11434/v1",
         secretKeyRef: "provider:ollama:none",
         hasApiKeyConfigured: true,
         contextWindowTokens: 32_768,
+        availableModels: [
+          {
+            id: "qwen2.5-coder:32b",
+            name: "Qwen 2.5 Coder 32B",
+            contextTokens: 32_768,
+            tag: "coding",
+            description: "★ Best Air-Gapped Local Code Model",
+          },
+          {
+            id: "deepseek-r1:32b",
+            name: "DeepSeek R1 32B",
+            contextTokens: 32_768,
+            tag: "reasoning",
+            description: "Local reasoning and step-by-step security logic",
+          },
+        ],
       },
     ];
   }
 
+  setSelectedModel(
+    provider: ProviderName | string,
+    model: string,
+  ): { provider: string; model: string; ok: boolean } {
+    const p = (provider || "nebius") as ProviderName;
+    this.activeProvider = p;
+    const clean = String(model || "").trim();
+    if (clean) {
+      const resolved = p === "nebius" ? resolveNebiusModel(clean) : clean;
+      this.selectedModels.set(p, resolved);
+      return { provider: p, model: resolved, ok: true };
+    }
+    return { provider: p, model: clean, ok: true };
+  }
+
+  getSelectedModel(provider?: ProviderName): string {
+    const p = provider ?? this.activeProvider ?? "nebius";
+    const raw = this.selectedModels.get(p);
+    if (p === "nebius") {
+      return resolveNebiusModel(raw ?? "Qwen/Qwen3-235B-A22B-Instruct-2507");
+    }
+    if (raw) return raw;
+    switch (p) {
+      case "anthropic":
+        return "claude-sonnet-4-6";
+      case "openai":
+        return "gpt-5.4";
+      case "gemini":
+        return "gemini-2.5-pro";
+      case "openrouter":
+        return "anthropic/claude-sonnet-4-6";
+      case "deepseek":
+        return "deepseek-chat";
+      case "groq":
+        return "llama-3.3-70b-versatile";
+      case "ollama":
+        return "qwen2.5-coder:32b";
+      default:
+        return "Qwen/Qwen3-235B-A22B-Instruct-2507";
+    }
+  }
+
   async setProviderApiKey(provider: ProviderName, apiKey: string): Promise<void> {
-    await this.secretVault.setSecret(`provider:${provider}:api_key`, apiKey);
+    if (this.hydrationPromise) {
+      await this.hydrationPromise;
+    }
+    const cleanKey = apiKey.trim();
+    const envKey = `${provider.toUpperCase()}_API_KEY`;
+    if (cleanKey) {
+      this.apiKeyCache.set(provider, cleanKey);
+      process.env[envKey] = cleanKey;
+      await this.secretVault.setSecret(`provider:${provider}:api_key`, cleanKey);
+      try {
+        const terminusDir = join(homedir(), ".terminus");
+        mkdirSync(terminusDir, { recursive: true });
+        const credsPath = join(terminusDir, "credentials");
+        let content = "";
+        if (existsSync(credsPath)) {
+          content = readFileSync(credsPath, "utf8");
+        }
+        const lines = content.split("\n").filter((l) => !l.startsWith(`${envKey}=`));
+        lines.push(`${envKey}=${cleanKey}`);
+        writeFileSync(credsPath, `${lines.filter(Boolean).join("\n")}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      } catch {
+        // Ignored if file/home directory is read-only
+      }
+    } else {
+      this.apiKeyCache.delete(provider);
+      delete process.env[envKey];
+      await this.secretVault.deleteSecret?.(`provider:${provider}:api_key`);
+      await this.secretVault.setSecret(`provider:${provider}:api_key`, "");
+      try {
+        const credsPath = join(homedir(), ".terminus", "credentials");
+        if (existsSync(credsPath)) {
+          const content = readFileSync(credsPath, "utf8");
+          const lines = content.split("\n").filter((l) => !l.startsWith(`${envKey}=`));
+          writeFileSync(credsPath, `${lines.filter(Boolean).join("\n")}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          });
+        }
+      } catch {
+        // Ignored if file/home directory is read-only
+      }
+    }
   }
 
   getInstructionHierarchy(workspaceRoot?: string) {
@@ -1617,6 +2097,44 @@ export class TerminusRuntimeBridge {
     const root = workspaceRoot ?? this.defaultWorkspaceRoot;
     const engine = new AntiREAEngine();
     return engine.protect(root, options);
+  }
+
+  setSkillEnabled(name: string, enabled: boolean): { name: string; enabled: boolean } {
+    this.skillRegistry.setSkillEnabled(name, enabled);
+    return { name, enabled };
+  }
+
+  getUsageOverview(workspaceRoot?: string) {
+    const sessions = this.listSessions(workspaceRoot);
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    let totalToolCalls = 0;
+    for (const s of sessions) {
+      totalTokens += s.totalTokens ?? 0;
+      totalCostUsd += s.estimatedCostUsd ?? 0;
+      totalToolCalls += s.toolCallCount ?? 0;
+    }
+    const evidenceCount = sessions.reduce(
+      (sum, s) => sum + this.store.listEvidenceRecords(s.sessionId).length,
+      0,
+    );
+    return {
+      totalTokens,
+      totalCostUsd,
+      totalToolCalls,
+      maxTokens: 0,
+      maxCostUsd: 0,
+      evidenceRecordCount: evidenceCount,
+      uccr: 0,
+      sessionEntries: sessions.slice(0, 20).map((s) => ({
+        sessionId: s.sessionId,
+        task: s.task,
+        updatedAt: s.updatedAt,
+        tokens: s.totalTokens ?? 0,
+        costUsd: s.estimatedCostUsd ?? 0,
+        status: s.status,
+      })),
+    };
   }
 
   async shutdown(): Promise<void> {

@@ -79,7 +79,13 @@ export const firstRun = (width = fitWidth(), height = fitHeight()): string => {
   row(
     4,
     "",
-    "--model <id>   --provider nebius|anthropic|openai|gemini|ollama   --report json   --timeout <sec>",
+    "--model <id>   --provider nebius|anthropic|openai|gemini|openrouter|deepseek|groq|ollama",
+    muted,
+  );
+  row(
+    4,
+    "",
+    "--redteam [--dast <url>]   --blueteam   --agents   --agent <name>   --set-key <prov> <key>",
     muted,
   );
   row(

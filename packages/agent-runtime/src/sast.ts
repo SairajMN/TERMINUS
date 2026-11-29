@@ -159,6 +159,104 @@ export const SAST_RULES: SastRule[] = [
     recommendation: "Validate URL hostnames against an allowlist and block private IP ranges.",
     matcher: /\b(fetch|axios\.(get|post|request))\s*\(\s*req\.(query|params|body)\b/g,
   },
+  {
+    id: "OWASP-ASI01-PROMPT-INJECTION-SINK",
+    category: "OWASP ASI01: Agent Goal Hijack",
+    severity: "blocker",
+    message:
+      "Unsanitized request input interpolated directly into system prompt or privileged instruction boundary.",
+    recommendation:
+      "Enclose untrusted input in explicit data delimiter tags and keep system instructions static.",
+    matcher:
+      /(systemPrompt|system_prompt|role\s*:\s*['"]system['"])[^\n]*\$\{[^}]*req\.(body|query|params)/g,
+  },
+  {
+    id: "OWASP-ASI02-UNICODE-ASCII-SMUGGLING",
+    category: "OWASP ASI02: Unicode/ASCII Smuggling",
+    severity: "major",
+    message:
+      "Hidden zero-width or bidirectional Unicode override characters detected (potential prompt/tool poisoning).",
+    recommendation:
+      "Strip invisible control codepoints (U+200B..U+200F, U+202A..U+202E, U+2066..U+2069).",
+    matcher: /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g,
+  },
+  {
+    id: "OWASP-A02-TIMING-UNSAFE-SECRET-COMPARE",
+    category: "OWASP A02: Cryptographic Failures",
+    severity: "major",
+    message:
+      "Non-constant-time equality comparison (=== / ==) used on cryptographic signature, HMAC, or secret token.",
+    recommendation:
+      "Use crypto.timingSafeEqual on fixed-length buffers to prevent timing side-channels.",
+    matcher: /\b(signature|hmac|digest|webhookSecret|apiKey|secretToken)\s*===?\s*[a-zA-Z0-9_."']/g,
+  },
+  {
+    id: "OWASP-A04-MASS-ASSIGNMENT",
+    category: "OWASP A04: Insecure Design (Mass Assignment)",
+    severity: "major",
+    message:
+      "Unfiltered req.body passed directly to Object.assign or database persistence create/update.",
+    recommendation: "Parse and whitelist explicit fields using Zod schema.parse(req.body) first.",
+    matcher: /(Object\.assign\s*\([^,]+,\s*req\.body|\.(create|update)\s*\(\s*req\.body\s*\))/g,
+  },
+  {
+    id: "OWASP-A05-DANGEROUS-HEADER-REFLECTION",
+    category: "OWASP A05: Security Misconfiguration",
+    severity: "blocker",
+    message:
+      "Access-Control-Allow-Credentials enabled alongside wildcard or unvalidated origin configuration.",
+    recommendation:
+      "Never combine Access-Control-Allow-Credentials: true with '*' or unvalidated req.headers.origin.",
+    matcher:
+      /Access-Control-Allow-Credentials['"]\s*,\s*['"]true['"][^\n]*\*|req\.headers\.origin/g,
+  },
+  {
+    id: "OWASP-A05-SERVER-STACK-TRACE-LEAK",
+    category: "OWASP A05: Security Misconfiguration",
+    severity: "minor",
+    message: "Internal error stack trace returned directly in HTTP response.",
+    recommendation:
+      "Log stack traces internally with redacted secrets and return a generic error ID to callers.",
+    matcher: /\b(res\.(send|json)|new\s+Response)\s*\([^)]*\b(err|error)\.stack\b/g,
+  },
+  {
+    id: "OWASP-A07-HARDCODED-JWT-SECRET",
+    category: "OWASP A07: Identification and Authentication Failures",
+    severity: "blocker",
+    message: "JWT signed or verified using a weak hardcoded literal secret string.",
+    recommendation:
+      "Load high-entropy JWT signing keys exclusively from secure environment secrets.",
+    matcher:
+      /\b(jwt\.(sign|verify)|createHmac)\s*\([^)]*['"](secret|password|123456|changeme|dev-secret|jwt_secret)['"]/gi,
+  },
+  {
+    id: "OWASP-A08-CI-WORKFLOW-INJECTION",
+    category: "OWASP A08: CI/CD Supply Chain Injection",
+    severity: "blocker",
+    message:
+      "Untrusted GitHub event metadata interpolated directly into workflow shell execution context.",
+    recommendation:
+      "Pass GitHub event strings via intermediate env vars instead of direct expression shell interpolation.",
+    matcher: /\$\{\{\s*github\.event\.(issue|pull_request|comment|discussion)\./g,
+  },
+  {
+    id: "OWASP-A09-SENSITIVE-DATA-LOGGING",
+    category: "OWASP A09: Security Logging Failures",
+    severity: "major",
+    message: "Sensitive credential, password, or authorization token written to console logs.",
+    recommendation: "Redact secret fields and authorization headers before logging.",
+    matcher:
+      /console\.(log|error|warn|info)\s*\([^)]*\b(password|secretKey|apiKey|authorizationHeader|accessToken)\b/g,
+  },
+  {
+    id: "OWASP-A10-CLOUD-METADATA-SSRF",
+    category: "OWASP A10: Server-Side Request Forgery",
+    severity: "blocker",
+    message:
+      "Direct reference to cloud instance metadata endpoint (169.254.169.254 / metadata.google.internal).",
+    recommendation: "Block link-local metadata IPs in all outbound HTTP/fetch clients.",
+    matcher: /(169\.254\.169\.254|metadata\.google\.internal)/g,
+  },
 ];
 
 export function scanCode(content: string, file: string): SastFinding[] {

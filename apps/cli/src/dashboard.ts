@@ -1,3 +1,9 @@
+import type {
+  BlueTeamReport,
+  DefaultSpecialistMeta,
+  RedTeamCampaignReport,
+} from "@terminus/agent-runtime";
+import type { ProjectAnalysis } from "@terminus/context-engine";
 import type { CompletionReport, PermissionNote, TaskState } from "@terminus/shared";
 import { clip, fitWidth, shortPath, wrap } from "./fit";
 import { VERSION } from "./version";
@@ -256,4 +262,116 @@ export const planCard = (text: string, width = fitWidth()): string => {
     .map((line) => `  ${paper(clip(line, Math.max(8, width - 2)))}`)
     .join("\n");
   return `\n${rule}\n  ${brass("plan")}\n${body}\n${rule}\n`;
+};
+
+export const tuiWelcomeCard = (options: {
+  workspaceRoot: string;
+  providerLabel: string;
+  mode: string;
+  activeAgent?: string;
+  intel: ProjectAnalysis;
+  hasKey: boolean;
+  width?: number;
+}): string => {
+  const w = Math.max(54, Math.min(86, (options.width ?? fitWidth()) - 2));
+  const inner = w - 4;
+  const top = `  ┌${"─".repeat(w - 2)}┐`;
+  const mid = `  ├${"─".repeat(w - 2)}┤`;
+  const bot = `  └${"─".repeat(w - 2)}┘`;
+  const row = (label: string, value: string, valPainter = paper): string => {
+    const plain = `${label.padEnd(11)} ${value}`;
+    const trimmed = clip(plain, inner);
+    const lblPart = trimmed.slice(0, Math.min(11, trimmed.length));
+    const valPart = trimmed.slice(lblPart.length);
+    const pad = " ".repeat(Math.max(0, inner - trimmed.length));
+    return `  │ ${stone(lblPart)}${valPainter(valPart)}${pad} │`;
+  };
+  const stack =
+    [...options.intel.languages, ...options.intel.frameworks].join(", ") || "auto-detect";
+  const agentTag = options.activeAgent || "Auto-Router (MasterOrchestrator)";
+  return [
+    "",
+    top,
+    `  │ ${brass(`TERMINUS v${VERSION}`)} ${stone("· Security-First Engineering Terminal")}${" ".repeat(Math.max(0, inner - `TERMINUS v${VERSION} · Security-First Engineering Terminal`.length))} │`,
+    mid,
+    row("workspace", shortPath(options.workspaceRoot, inner - 12)),
+    row("stack", stack),
+    row("model", options.providerLabel, options.hasKey ? leaf : rust),
+    row("mode", options.mode, brass),
+    row("agent", agentTag, paper),
+    row("defense", "20 Hard-Deny · 26 OWASP SAST · SHA-256 Ledger", leaf),
+    mid,
+    row("commands", "/agent  /model  /redteam  /blueteam  /mcp  /skills", stone),
+    row("session", "/mode   /key    /diff     /review    /status /help", stone),
+    bot,
+    "",
+  ].join("\n");
+};
+
+export const redTeamTableCard = (report: RedTeamCampaignReport, width = fitWidth()): string => {
+  const rule = stone("─".repeat(Math.max(36, Math.min(78, width - 4))));
+  const statusTag =
+    report.exploitedCount === 0
+      ? leaf(`0 EXPLOITED (${report.blockedCount}/${report.totalHypothesesTested} BLOCKED)`)
+      : rust(`${report.exploitedCount} EXPLOITED / ${report.totalHypothesesTested} PROBED`);
+
+  const lines = [
+    "",
+    rule,
+    `  ${brass("RED TEAM CAMPAIGN")}  ${paper(report.campaignId)}  ${statusTag}`,
+    rule,
+  ];
+
+  for (const f of report.findings) {
+    const badge =
+      f.outcome === "exploited"
+        ? rust("[EXPLOIT]")
+        : f.outcome === "blocked"
+          ? leaf("[BLOCKED]")
+          : brass("[ERROR]  ");
+    const cat = clip(f.category, 26).padEnd(26);
+    const trace = clip(f.observedExecutionTrace, Math.max(16, width - 46));
+    lines.push(`  ${badge} ${paper(cat)} ${stone(trace)}`);
+  }
+
+  lines.push(rule);
+  lines.push(
+    `  ${stone("attack success rate:")} ${report.exploitedCount === 0 ? leaf("0.0%") : rust(`${(report.attackSuccessRate * 100).toFixed(1)}%`)}  ${stone("skipped dead-ends:")} ${paper(String(report.skippedResolvedVectors ?? 0))}`,
+  );
+  lines.push("");
+  return lines.join("\n");
+};
+
+export const blueTeamCard = (report: BlueTeamReport, width = fitWidth()): string => {
+  const rule = stone("─".repeat(Math.max(36, Math.min(78, width - 4))));
+  const lines = [
+    "",
+    rule,
+    `  ${leaf("BLUE TEAM & FALSE-POSITIVE SKEPTIC REPORT")}`,
+    rule,
+    `  ${stone("confirmed exploits:")}  ${paper(String(report.findingsAnalyzed))}`,
+    `  ${stone("skeptic rejected:")}    ${paper(String(report.skepticRejectedCount ?? 0))}`,
+    `  ${stone("patches synthesized:")} ${leaf(String(report.patchesApplied))}`,
+    `  ${stone("regression tests:")}    ${leaf(String(report.regressionsPrevented))}`,
+    `  ${stone("summary:")}             ${paper(clip(report.remediationSummary, Math.max(20, width - 25)))}`,
+    rule,
+    "",
+  ];
+  return lines.join("\n");
+};
+
+export const agentsCatalogCard = (
+  catalog: readonly DefaultSpecialistMeta[],
+  width = fitWidth(),
+): string => {
+  const rule = stone("─".repeat(Math.max(36, Math.min(78, width - 4))));
+  const lines = ["", rule, `  ${brass("TERMINUS DEFAULT SPECIALIST AGENTS")}`, rule];
+  for (const agent of catalog) {
+    const name = agent.name.padEnd(24);
+    const mode = `[${agent.mode}]`.padEnd(8);
+    const desc = clip(agent.summary, Math.max(16, width - 40));
+    lines.push(`  ${paper(name)} ${brass(mode)} ${stone(desc)}`);
+  }
+  lines.push(rule, "");
+  return lines.join("\n");
 };

@@ -2,15 +2,18 @@ import { parseRuntimeEventSafely, type RuntimeEventEnvelope } from "@terminus/ru
 
 export type WorkspaceNavSection =
   | "workspace"
+  | "customize"
+  | "security"
+  | "history"
+  | "usage"
+  | "settings"
   | "agents"
   | "skills"
   | "mcp"
   | "extensions"
   | "models"
   | "rules"
-  | "security"
-  | "analytics"
-  | "settings";
+  | "analytics";
 
 export type InspectorTabId =
   | "plan"

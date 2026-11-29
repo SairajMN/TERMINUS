@@ -6,11 +6,16 @@ export type SpecialistRole =
   | "repo_analyst"
   | "researcher"
   | "frontend"
+  | "ui_ux_designer"
+  | "architect"
   | "backend"
   | "database"
   | "debugger"
   | "tester"
   | "security"
+  | "red_team"
+  | "blue_team"
+  | "devops"
   | "performance"
   | "reviewer"
   | "documentation"
@@ -29,11 +34,16 @@ export const SpecialistAgentContractSchema = z.object({
     "repo_analyst",
     "researcher",
     "frontend",
+    "ui_ux_designer",
+    "architect",
     "backend",
     "database",
     "debugger",
     "tester",
     "security",
+    "red_team",
+    "blue_team",
+    "devops",
     "performance",
     "reviewer",
     "documentation",
