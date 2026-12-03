@@ -6,10 +6,10 @@
 
 <p align="center">
   <pre align="center">
-  ┌──      ──┐  TERMINUS v0.4.0
+  ┌──      ──┐  TERMINUS v0.5.0
   │   ████   │  Security-First Autonomous Software Engineering System
-  │    ██    │  Red Team + DAST · Skeptic Gate · Blue Team · Anti-REA
-  │    ██  ■ │  SHA-256 Evidence Ledger · Skills Studio · MCP · Plugin Host
+  │    ██    │  10 Specialist Agents · 26-Rule OWASP SAST · Red/Blue DAST
+  │    ██  ■ │  SHA-256 Evidence Ledger · 8-Provider BYOK · 12 MCP · Plugins
   └──      ──┘
   </pre>
 </p>
@@ -19,10 +19,10 @@
 </p>
 
 <p align="center">
-  <a href="#table-of-contents"><img src="https://img.shields.io/badge/version-0.4.0-black?style=flat-square" alt="Version" /></a>
-  <a href="#table-of-contents"><img src="https://img.shields.io/badge/tests-189%20passing%20(36%20files)-black?style=flat-square" alt="Tests" /></a>
+  <a href="#table-of-contents"><img src="https://img.shields.io/badge/version-0.5.0-black?style=flat-square" alt="Version" /></a>
+  <a href="#table-of-contents"><img src="https://img.shields.io/badge/tests-193%20passing%20(37%20files)-black?style=flat-square" alt="Tests" /></a>
   <a href="#table-of-contents"><img src="https://img.shields.io/badge/verification-SHA--256%20zero%20false%20acceptance-black?style=flat-square" alt="Verification" /></a>
-  <a href="#table-of-contents"><img src="https://img.shields.io/badge/ui-OLED%20dark%20monochrome%20(12%20views)-black?style=flat-square" alt="UI" /></a>
+  <a href="#table-of-contents"><img src="https://img.shields.io/badge/security-26%20SAST%20%2B%20ASI01--10%20DAST-black?style=flat-square" alt="Security" /></a>
 </p>
 
 ---
@@ -41,8 +41,6 @@
 - [Quick Start & CLI Update](#quick-start--cli-update)
 - [Test Suite & Build Verification](#test-suite--build-verification)
 - [License](#license)
-
----
 
 ## Overview
 
@@ -79,7 +77,7 @@ flowchart TD
         AGENT["Agent Session Loop (Investigate → Plan → Approve → Edit → Verify)"]
         PERM["PermissionEngine (20 OWASP Hard-Deny Rules + Fail-Closed Ask Gates)"]
         TOOLS["ToolRuntime (Snapshots, Rollback & Per-Target Concurrency Limiter)"]
-        VERIFY["VerificationEngine (4-Layer Independent Arbiter + 16-Rule SAST)"]
+        VERIFY["VerificationEngine (4-Layer Independent Arbiter + 26-Rule SAST)"]
         LEDGER["EvidenceLedger (Append-Only SHA-256 Hash Chain)"]
         CONTEXT["ContextEngine (Repo Map, Stale-Write Guard, Compaction)"]
     end
@@ -126,7 +124,7 @@ flowchart TD
 | [`packages/context-engine`](packages/context-engine) | Repository mapper, evidence freshness guard, compaction, and `SkillRegistryManager` (with SHA-256 quarantine) |
 | [`packages/mcp-client`](packages/mcp-client) | Stdio / SSE Model Context Protocol client with schema validation and untrusted output tagging |
 | [`packages/extension-host`](packages/extension-host) | Isolated subprocess extension runner with memory caps and circuit breakers |
-| [`packages/model-gateway`](packages/model-gateway) | Multi-provider streaming adapter (Nebius NVIDIA Nemotron, Anthropic Claude, OpenAI, Google Gemini, Ollama) |
+| [`packages/model-gateway`](packages/model-gateway) | Multi-provider BYOK streaming adapter (Nebius Token Factory, Anthropic, OpenAI, Gemini, OpenRouter, DeepSeek, Groq, Ollama) |
 | [`packages/session-store`](packages/session-store) | Durable SQLite WAL store for sessions, permission audits, and SHA-256 `evidence_records` |
 
 ---
@@ -172,7 +170,9 @@ sequenceDiagram
    - **Reflected XSS**: Randomized nonces verified against `Content-Type` and HTML-escaping checks.
    - **SSTI**: Prime multiplication expressions (`7919*6841`) verified strictly for evaluated `54173879` output.
    - **SQLi**: Safe syntax probes checking database parser signatures (`SQLITE_ERROR`, Postgres/MySQL syntax markers, HTTP 5xx faults).
+   - **Path Traversal & Security Headers**: Probes file/download routes for directory escape (`../../package.json`, `../../../../etc/passwd`) and verifies `Content-Security-Policy`, `X-Content-Type-Options`, and `X-Frame-Options`.
    - **JWT Analyzer**: Local `node:crypto` audit detecting `alg: none`, missing `exp`, and weak HMAC signing keys.
+   - **26-Rule OWASP 2025 + Agentic AI 2026 (`ASI01–ASI10`) SAST**: Static scanning for prompt injection sinks, Unicode bidi smuggling, timing-unsafe `===` secret comparisons, mass assignment, hardcoded JWT secrets, stack-trace leaks, CI workflow injection, and cloud metadata (`169.254.169.254`) SSRF.
 3. **Finding World State & Dead-End Ledger (`packages/agent-runtime/src/redteam/finding-graph.ts`)**: Tracks weighted exposure relationships (`findLowestCostAttackPath`) and caches settled blocked vectors (`matchResolvedVector`) across cycles.
 4. **Keyed Per-Target Semaphore (`TargetConcurrencyLimiter`)**: Caps concurrent probes/commands per loopback host/port so parallel workers do not overload test servers.
 5. **False-Positive Skeptic Gate**: Validates concrete execution traces, reproduction commands, confidence thresholds, and mitigated-response signatures before generating Blue Team diffs.
@@ -225,23 +225,27 @@ flowchart LR
 
 ---
 
-## Multi-Agent Verified Orchestration
+## Multi-Agent Verified Orchestration (10 Default Specialists)
 
-| Specialist Harness | Responsibility | Filesystem Scope | Shell Policy | Self-Certify |
+| Specialist Harness | Role / Craft | Filesystem Scope | Shell Policy | Self-Certify |
 |---|---|---|---|---|
-| **Primary Architect** | Task decomposition & DAG routing | Read-only | Sandboxed | ❌ Blocked |
-| **Backend / Frontend Implementer** | Scoped code edits & pre-checks | Scoped / Workspace R/W | Sandboxed | ❌ Blocked |
-| **Adversarial Verifier** | Independent test/build execution | Read-only | Test-only | ❌ Blocked |
-| **Security Auditor / Red Team** | AST SAST, boundary probes & DAST | Read-only | Sandboxed | ❌ Blocked |
-| **VerificationEngine** | Audits `EvidenceLedger` SHA-256 chain & verdicts | Internal arbiter | Internal | ✅ Authoritative |
+| **StaffUIUXDesignerHarness** | Linear/Vercel-grade UI/UX, search/sort/filter, `'use client'` boundaries | Workspace R/W | Full | ❌ Blocked |
+| **PrincipalArchitectHarness** | Schema-first Zod/TS contracts & blast-radius planning | Workspace R/W | Full | ❌ Blocked |
+| **BackendHarness / DatabaseHarness** | Validated APIs, parameterized SQL & migrations | Workspace R/W | Full | ❌ Blocked |
+| **DevOpsSREHarness** | Non-root containers, SHA-pinned CI, `/healthz` & `/readyz` probes | Workspace R/W | Full | ❌ Blocked |
+| **RedTeamPentesterHarness** | OWASP Top 10:2025 + Agentic `ASI01–10` & loopback DAST | Read-only | Restricted | ❌ Blocked |
+| **BlueTeamDefenderHarness** | Skeptic triage, AST root-cause patches & regression tests | Workspace R/W | Full | ❌ Blocked |
+| **SecurityAuditHarness / CodeReviewerHarness** | 26-rule SAST & diff-focused quality review | Read-only | None | ❌ Blocked |
+| **DebuggingHarness / TestingHarness** | Fault isolation & deterministic `TEST-RUN-*` proof | Workspace / Scoped R/W | Full / Test-only | ❌ Blocked |
+| **VerificationEngine** | Audits `EvidenceLedger` SHA-256 chain & issues final verdicts | Internal arbiter | Internal | ✅ Authoritative |
 
 ---
 
 ## Ecosystem: Skills, MCP & Plugins
 
-- **Skills Studio (`SKILL.md`)**: Discovers skills across `./skills`, `~/.terminus/skills`, and `~/.terminus/skills-imported`. External or distilled skills enter **quarantined** state until approved by SHA-256 hash (`terminus --approve-skill <name>` or via UI).
-- **MCP Client**: Manages `stdio` and `sse` servers with ping latency telemetry, tool wrapping, and credential scrubbing.
-- **Plugin Host**: Spawns isolated extension worker threads with hard memory boundaries and timeouts.
+- **Skills Studio (`SKILL.md`)**: Discovers skills across `./skills`, `~/.terminus/skills`, and `~/.terminus/skills-imported` (including bundled playbooks for `red-team-pentest`, `blue-team-hardening`, `production-devops-sre`, `tasteful-ui`, and `secure-code-review`). External or distilled skills enter **quarantined** state until approved by SHA-256 hash (`terminus --approve-skill <name>` or via UI).
+- **12 Built-in MCP Connectors**: `github`, `gitlab`, `linear`, `postgres`, `sqlite`, `filesystem`, `browser-research`, `slack`, `docker`, `sentry`, `fetch`, and `memory` — with ping latency telemetry, tool wrapping, and credential scrubbing.
+- **Plugin Host**: Spawns isolated extension worker threads with hard 256MB memory boundaries and timeouts.
 
 ---
 
@@ -265,8 +269,14 @@ Core Options:
   --orchestrate        Execute task using verified multi-agent DAG orchestration
   --gui                Launch local web workspace GUI server (default port: 4190)
   --dir <path>         Target workspace directory (default: current directory)
-  --provider <prov>    Model provider: nebius (default), anthropic, openai, gemini, ollama
+  --provider <prov>    BYOK provider: nebius, anthropic, openai, gemini, openrouter, deepseek, groq, ollama
   --model <name>       Override default model ID
+  --agent <name>       Run with a specific specialist harness (e.g. StaffUIUXDesignerHarness)
+  --agents             Display the 10 default specialist agents & capabilities
+  --redteam            Run Red Team campaign + 26-rule workspace SAST scan
+  --dast <url>         Target loopback HTTP URL for Red Team DAST (e.g. http://127.0.0.1:3000)
+  --blueteam           Run Red Team + False-Positive Skeptic + Blue Team remediation
+  --set-key <p> <k>    Save BYOK API key for a provider to ~/.terminus/credentials (0600)
   --verify <cmd>       Custom verification commands (comma-separated)
   --report json        Output structured JSON CompletionReport
   --yes, -y            Auto-approve low-impact prompts / confirm CLI update
@@ -285,12 +295,12 @@ Diagnostics, Sessions & Upgrades:
   --replay <id>        Replay durable events from a past session
   --harnesses          Inspect OO-Harness contracts and permission boundaries
   --debt               Scan workspace for technical debt shortcut comments
-  --version, -v        Show v0.4.0 Terminal Frame banner & build info
+  --version, -v        Show v0.5.0 Terminal Frame banner & build info
   --update             Check latest npm version & show/apply CLI upgrade
   --help, -h           Display command help
 ```
 
-Interactive REPL slash commands (`terminus` with no arguments): `/status`, `/skills`, `/mcp`, `/extensions`, `/models`, `/harnesses`, `/route <task>`, `/orchestrate`, `/plan`, `/diff`, `/undo`, `/review`, `/usage`, `/budget <n>`, `/compact`, `/doctor`, `/sessions`, `/debt`, `/clear`, `/quit`.
+Interactive REPL slash commands (`terminus` with no arguments): `/agent`, `/model`, `/key <provider> <key>`, `/mode <m>`, `/redteam [url]`, `/blueteam`, `/status`, `/skills`, `/mcp`, `/extensions`, `/harnesses`, `/route <task>`, `/orchestrate <task>`, `/plan`, `/diff`, `/undo`, `/review`, `/usage`, `/budget <n>`, `/compact`, `/doctor`, `/sessions`, `/debt`, `/clear`, `/quit`.
 
 ---
 
@@ -324,11 +334,14 @@ terminus --update --yes
 
 ```bash
 mkdir -p ~/.terminus && cat > ~/.terminus/.env <<'EOF'
-NEBIUS_API_KEY=...       # Default NVIDIA Nemotron provider (tokenfactory.nebius.com)
+NEBIUS_API_KEY=...       # Nebius Token Factory (Qwen3, Nemotron, DeepSeek, GLM, MiniMax)
+ANTHROPIC_API_KEY=...    # Anthropic Claude (Sonnet 4.6, Opus 4.6, Haiku 3.5)
+OPENAI_API_KEY=...       # OpenAI (GPT-5.4, GPT-4o)
+GEMINI_API_KEY=...       # Google Gemini (2.5 Pro / Flash 1M)
+OPENROUTER_API_KEY=...   # OpenRouter unified multi-model gateway
+DEEPSEEK_API_KEY=...     # DeepSeek direct API
+GROQ_API_KEY=...         # Groq LPU low-latency inference
 TAVILY_API_KEY=tvly-...  # Optional deep cited web research
-ANTHROPIC_API_KEY=...    # Optional Anthropic Claude provider
-OPENAI_API_KEY=...       # Optional OpenAI provider
-GEMINI_API_KEY=...       # Optional Google Gemini provider
 EOF
 ```
 
@@ -360,10 +373,10 @@ Open the **TERMINUS** icon in the Activity Bar or run from the Command Palette (
 ## Test Suite & Build Verification
 
 ```bash
-bun test            # 189 passing tests across 36 test files (828 assertions)
+bun test            # 193 passing tests across 37 test files (876 assertions)
 bun run typecheck   # tsc --noEmit (0 errors)
 bun run lint        # Biome check (0 errors/warnings)
-bun run dist        # Build CLI dist/terminus.js, worker-entry.js, and apps/vscode/dist/extension.js
+bun run dist        # Build CLI dist/terminus.js, worker-entry.js, skills/, and apps/vscode/dist/extension.js
 ```
 
 ---
